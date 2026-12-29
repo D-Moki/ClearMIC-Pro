@@ -72,6 +72,29 @@ fn get_ort_env() -> Result<Arc<Environment>, String> {
     init
 }
 
+fn build_cpu_session(env: &Arc<Environment>, model_path: &PathBuf) -> Result<Arc<Mutex<Session>>, String> {
+    // CRITICAL FOR LOW CPU:
+    // 1) Disable ORT busy-wait spinning (otherwise threads burn 100% CPU between 10.7ms frames!)
+    // 2) Single intra-op thread is faster & avoids multi-thread wake/sync storms on tiny 512-sample frames.
+    let session = Session::builder(env)
+        .map_err(|e| format!("ORT builder failed: {e}"))?
+        .with_optimization_level(GraphOptimizationLevel::Level3)
+        .map_err(|e| format!("ORT opt failed: {e}"))?
+        .with_parallel_execution(false)
+        .map_err(|e| format!("ORT seq failed: {e}"))?
+        .with_intra_threads(1)
+        .map_err(|e| format!("ORT intra threads failed: {e}"))?
+        .with_inter_threads(1)
+        .map_err(|e| format!("ORT inter threads failed: {e}"))?
+        .with_config_entry("session.intra_op.allow_spinning", "0")
+        .map_err(|e| format!("ORT spin cfg failed: {e}"))?
+        .with_config_entry("session.inter_op.allow_spinning", "0")
+        .map_err(|e| format!("ORT inter spin cfg failed: {e}"))?
+        .commit_from_file(model_path)
+        .map_err(|e| format!("ONNX load failed: {e}"))?;
+    Ok(Arc::new(Mutex::new(session)))
+}
+
 fn get_or_load_df_session(prefer_gpu: bool) -> Result<(Arc<Mutex<Session>>, bool, String), String> {
     let env = get_ort_env()?;
     let model_path = find_resource("denoiser_model.onnx")
@@ -81,7 +104,6 @@ fn get_or_load_df_session(prefer_gpu: bool) -> Result<(Arc<Mutex<Session>>, bool
         let mut g_guard = DF_GPU_SESS.lock().map_err(|_| "gpu lock poisoned".to_string())?;
         if g_guard.is_none() {
             let load_gpu = (|| -> Result<Arc<Mutex<Session>>, String> {
-                // DirectML prefers sequential execution & disabled memory pattern for stability
                 let session = Session::builder(&env)
                     .map_err(|e| format!("ORT GPU builder failed: {e}"))?
                     .with_parallel_execution(false)
@@ -90,18 +112,18 @@ fn get_or_load_df_session(prefer_gpu: bool) -> Result<(Arc<Mutex<Session>>, bool
                     .map_err(|e| format!("ORT mempat failed: {e}"))?
                     .with_optimization_level(GraphOptimizationLevel::Level3)
                     .map_err(|e| format!("ORT opt failed: {e}"))?
+                    .with_config_entry("session.intra_op.allow_spinning", "0")
+                    .map_err(|e| format!("ORT spin cfg failed: {e}"))?
                     .with_execution_providers([DirectML::default().with_device_id(0).build()])
                     .map_err(|e| format!("DirectML EP failed: {e}"))?
                     .commit_from_file(&model_path)
                     .map_err(|e| format!("ONNX GPU load failed: {e}"))?;
 
-                // Self-benchmark DirectML on 512-sample streaming frames!
-                // If DX12 per-frame sync overhead exceeds real-time budget (> 8.0 ms), reject GPU to prevent stuttering.
                 let arc_sess = Arc::new(Mutex::new(session));
                 {
                     let mut probe = DeepFilterStream::new(Arc::clone(&arc_sess));
                     let dummy = [0.0_f32; DF_FRAME];
-                    let _ = probe.run_frame(&dummy); // warmup
+                    let _ = probe.run_frame(&dummy);
                     let t0 = std::time::Instant::now();
                     for _ in 0..4 {
                         let _ = probe.run_frame(&dummy);
@@ -127,27 +149,15 @@ fn get_or_load_df_session(prefer_gpu: bool) -> Result<(Arc<Mutex<Session>>, bool
             .unwrap_or_else(|| "unavailable".into());
         let short_err: String = gpu_err.chars().take(60).collect();
 
-        // Seamless automatic fallback to ultra-fast CPU session
         let mut c_guard = DF_CPU_SESS.lock().map_err(|_| "cpu lock poisoned".to_string())?;
         if c_guard.is_none() {
-            let load_cpu = (|| -> Result<Arc<Mutex<Session>>, String> {
-                let session = Session::builder(&env)
-                    .map_err(|e| format!("ORT builder failed: {e}"))?
-                    .with_optimization_level(GraphOptimizationLevel::Level3)
-                    .map_err(|e| format!("ORT opt failed: {e}"))?
-                    .with_intra_threads(2)
-                    .map_err(|e| format!("ORT threads failed: {e}"))?
-                    .commit_from_file(&model_path)
-                    .map_err(|e| format!("ONNX load failed: {e}"))?;
-                Ok(Arc::new(Mutex::new(session)))
-            })();
-            *c_guard = Some(load_cpu);
+            *c_guard = Some(build_cpu_session(&env, &model_path));
         }
         if let Some(Ok(ref sess)) = *c_guard {
             return Ok((
                 Arc::clone(sess),
                 false,
-                format!("CPU Fast ({short_err})"),
+                format!("CPU Eco ({short_err})"),
             ));
         }
         return Err(c_guard
@@ -159,21 +169,10 @@ fn get_or_load_df_session(prefer_gpu: bool) -> Result<(Arc<Mutex<Session>>, bool
 
     let mut c_guard = DF_CPU_SESS.lock().map_err(|_| "cpu lock poisoned".to_string())?;
     if c_guard.is_none() {
-        let load_cpu = (|| -> Result<Arc<Mutex<Session>>, String> {
-            let session = Session::builder(&env)
-                .map_err(|e| format!("ORT builder failed: {e}"))?
-                .with_optimization_level(GraphOptimizationLevel::Level3)
-                .map_err(|e| format!("ORT opt failed: {e}"))?
-                .with_intra_threads(2)
-                .map_err(|e| format!("ORT threads failed: {e}"))?
-                .commit_from_file(&model_path)
-                .map_err(|e| format!("ONNX load failed: {e}"))?;
-            Ok(Arc::new(Mutex::new(session)))
-        })();
-        *c_guard = Some(load_cpu);
+        *c_guard = Some(build_cpu_session(&env, &model_path));
     }
     match *c_guard {
-        Some(Ok(ref sess)) => Ok((Arc::clone(sess), false, "CPU".to_string())),
+        Some(Ok(ref sess)) => Ok((Arc::clone(sess), false, "CPU Eco (1-Thread, Zero-Spin)".to_string())),
         Some(Err(ref e)) => Err(e.clone()),
         None => Err("Session missing".into()),
     }

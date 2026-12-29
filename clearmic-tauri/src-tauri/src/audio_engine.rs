@@ -213,6 +213,7 @@ struct SpectrumAnalyzer {
     fft: Arc<dyn rustfft::Fft<f32>>,
     win: Vec<f32>,
     bin_ranges: Vec<(usize, usize)>,
+    work: Vec<Complex<f32>>,
 }
 
 impl SpectrumAnalyzer {
@@ -241,24 +242,26 @@ impl SpectrumAnalyzer {
             fft,
             win,
             bin_ranges,
+            work: vec![Complex::new(0.0_f32, 0.0); FFT_SIZE],
         }
     }
 
-    fn compute(&self, buf: &[f32]) -> Vec<f32> {
-        let mut work = vec![Complex::new(0.0_f32, 0.0); FFT_SIZE];
+    fn compute(&mut self, buf: &[f32]) -> Vec<f32> {
+        self.work.fill(Complex::new(0.0_f32, 0.0));
         let start = FFT_SIZE.saturating_sub(buf.len());
         let src_start = buf.len().saturating_sub(FFT_SIZE);
         for i in 0..(FFT_SIZE - start) {
-            work[start + i] = Complex::new(buf[src_start + i] * self.win[start + i], 0.0);
+            self.work[start + i] = Complex::new(buf[src_start + i] * self.win[start + i], 0.0);
         }
-        self.fft.process(&mut work);
+        self.fft.process(&mut self.work);
 
         let scale = 1.0 / (FFT_SIZE as f32 * 0.25);
         let mut out = Vec::with_capacity(SPEC_BINS);
         for &(lo, hi) in &self.bin_ranges {
             let mut mx = 0.0_f32;
             for k in lo..hi {
-                let mag = (work[k].re * work[k].re + work[k].im * work[k].im).sqrt() * scale;
+                let c = self.work[k];
+                let mag = (c.re * c.re + c.im * c.im).sqrt() * scale;
                 if mag > mx {
                     mx = mag;
                 }
@@ -801,12 +804,17 @@ fn dsp_worker_loop(
     }
 
     let mut dsp = StudioDsp::new(SAMPLE_RATE);
-    let analyzer = SpectrumAnalyzer::new();
+    let mut analyzer = SpectrumAnalyzer::new();
     let mut viz_raw = vec![0.0_f32; FFT_SIZE];
     let mut viz_out = vec![0.0_f32; FFT_SIZE];
-    let mut in_fifo = VecDeque::<f32>::with_capacity(8192);
+    let mut in_fifo = VecDeque::<f32>::with_capacity(4096);
+    let mut raw_blk = vec![0.0_f32; BLOCK_SIZE];
+    let mut out_blk = vec![0.0_f32; BLOCK_SIZE];
     let mut nr_smooth = 0.0_f32;
     let mut cpu_smooth = 0.0_f32;
+    let mut viz_counter = 0u32;
+    let mut s = settings.lock().unwrap().clone();
+    let mut last_settings_poll = Instant::now();
 
     while running.load(Ordering::Relaxed) {
         let (chunk, sr) = match audio_rx.recv_timeout(Duration::from_millis(80)) {
@@ -814,23 +822,30 @@ fn dsp_worker_loop(
             Err(_) => continue,
         };
 
-        let s = settings.lock().unwrap().clone();
-        if s.engine != active_requested_eng || s.gpu_enabled != active_requested_gpu {
-            active_requested_eng = s.engine.clone();
-            active_requested_gpu = s.gpu_enabled;
-            let status = suppressor.set_engine_with_gpu(&active_requested_eng, active_requested_gpu);
-            if let Ok(mut st) = engine_status.lock() {
-                *st = status;
+        // Poll settings snapshot at ~25 Hz instead of cloning strings every single callback
+        if last_settings_poll.elapsed() >= Duration::from_millis(40) {
+            s = settings.lock().unwrap().clone();
+            last_settings_poll = Instant::now();
+            if s.engine != active_requested_eng || s.gpu_enabled != active_requested_gpu {
+                active_requested_eng = s.engine.clone();
+                active_requested_gpu = s.gpu_enabled;
+                let status = suppressor.set_engine_with_gpu(&active_requested_eng, active_requested_gpu);
+                if let Ok(mut st) = engine_status.lock() {
+                    *st = status;
+                }
             }
         }
 
-        let resampled = resample_linear(&chunk, sr, SAMPLE_RATE);
-        in_fifo.extend(resampled.iter().copied());
+        if sr == SAMPLE_RATE {
+            in_fifo.extend(chunk.iter().copied());
+        } else {
+            let resampled = resample_linear(&chunk, sr, SAMPLE_RATE);
+            in_fifo.extend(resampled.iter().copied());
+        }
 
-        // Process in consistent 20 ms (960-sample) blocks
+        // Process in consistent 10.67 ms (512-sample) blocks — zero per-block heap allocation!
         while in_fifo.len() >= BLOCK_SIZE {
             let t0 = Instant::now();
-            let mut raw_blk = vec![0.0_f32; BLOCK_SIZE];
             for v in raw_blk.iter_mut() {
                 *v = in_fifo.pop_front().unwrap_or(0.0);
             }
@@ -847,7 +862,7 @@ fn dsp_worker_loop(
                 }
             }
 
-            let mut out_blk = raw_blk.clone();
+            out_blk.copy_from_slice(&raw_blk);
             let (rms_in, rms_out, peak_out, gate_gr, comp_gr, deess_gr, derev_gr, agc_db, algo_lat) = if s.muted {
                 out_blk.fill(0.0);
                 let mut sq = 0.0_f64;
@@ -911,28 +926,35 @@ fn dsp_worker_loop(
             viz_out.copy_within(shift..FFT_SIZE, 0);
             viz_out[FFT_SIZE - shift..].copy_from_slice(&out_blk[BLOCK_SIZE - shift..]);
 
-            let ring_ms = primary_ring.lock().map(|r| r.buffered_ms()).unwrap_or(0.0);
-            let lim_ms = if s.enabled && s.limiter_enabled { 2.0 } else { 0.0 };
-            if let Ok(mut t) = telemetry.lock() {
-                t.rms_in_db = (rms_in * 10.0).round() / 10.0;
-                t.rms_out_db = (rms_out * 10.0).round() / 10.0;
-                t.peak_out_db = (peak_out * 10.0).round() / 10.0;
-                t.noise_reduction_db = (nr_smooth * 10.0).round() / 10.0;
-                t.gate_gr_db = (gate_gr * 10.0).round() / 10.0;
-                t.comp_gr_db = (comp_gr * 10.0).round() / 10.0;
-                t.deess_gr_db = (deess_gr * 10.0).round() / 10.0;
-                t.dereverb_gr_db = (derev_gr * 10.0).round() / 10.0;
-                t.agc_gain_db = (agc_db * 10.0).round() / 10.0;
-                t.declick_count = dsp.metrics.declick_count;
-                t.gpu_active = suppressor.gpu_active;
-                // True end-to-end estimate: algo + block + ring + 2ms limiter
-                t.latency_ms = ((algo_lat + budget_ms + ring_ms + lim_ms) * 10.0).round() / 10.0;
-                t.cpu_percent = (cpu_smooth * 10.0).round() / 10.0;
-                t.wave_raw = downsample_wave(&viz_raw);
-                t.wave_out = downsample_wave(&viz_out);
-                t.spec_raw = analyzer.compute(&viz_raw);
-                t.spec_out = analyzer.compute(&viz_out);
-                t.engine_status = suppressor.status_text.clone();
+            // Throttle expensive FFT + telemetry snapshots to ~16 Hz (every 6th 10.67 ms block)
+            viz_counter = viz_counter.wrapping_add(1);
+            if viz_counter % 6 == 0 {
+                let ring_ms = primary_ring.lock().map(|r| r.buffered_ms()).unwrap_or(0.0);
+                let lim_ms = if s.enabled && s.limiter_enabled { 2.0 } else { 0.0 };
+                let spec_r = analyzer.compute(&viz_raw);
+                let spec_o = analyzer.compute(&viz_out);
+                let wave_r = downsample_wave(&viz_raw);
+                let wave_o = downsample_wave(&viz_out);
+                if let Ok(mut t) = telemetry.lock() {
+                    t.rms_in_db = (rms_in * 10.0).round() / 10.0;
+                    t.rms_out_db = (rms_out * 10.0).round() / 10.0;
+                    t.peak_out_db = (peak_out * 10.0).round() / 10.0;
+                    t.noise_reduction_db = (nr_smooth * 10.0).round() / 10.0;
+                    t.gate_gr_db = (gate_gr * 10.0).round() / 10.0;
+                    t.comp_gr_db = (comp_gr * 10.0).round() / 10.0;
+                    t.deess_gr_db = (deess_gr * 10.0).round() / 10.0;
+                    t.dereverb_gr_db = (derev_gr * 10.0).round() / 10.0;
+                    t.agc_gain_db = (agc_db * 10.0).round() / 10.0;
+                    t.declick_count = dsp.metrics.declick_count;
+                    t.gpu_active = suppressor.gpu_active;
+                    t.latency_ms = ((algo_lat + budget_ms + ring_ms + lim_ms) * 10.0).round() / 10.0;
+                    t.cpu_percent = (cpu_smooth * 10.0).round() / 10.0;
+                    t.wave_raw = wave_r;
+                    t.wave_out = wave_o;
+                    t.spec_raw = spec_r;
+                    t.spec_out = spec_o;
+                    t.engine_status = suppressor.status_text.clone();
+                }
             }
         }
     }

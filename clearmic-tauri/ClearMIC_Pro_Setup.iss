@@ -1,6 +1,6 @@
 ; ClearMIC Pro — Commercial-Grade Inno Setup 6 Installer Script
 #define MyAppName "ClearMIC Pro"
-#define MyAppVersion "3.5.0"
+#define MyAppVersion "3.6.0"
 #define MyAppPublisher "ClearMIC Audio"
 #define MyAppURL "https://github.com/D-Moki/ClearMIC-Pro"
 #define MyAppExeName "ClearMIC_Pro.exe"

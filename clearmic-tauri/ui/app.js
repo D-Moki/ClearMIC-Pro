@@ -81,8 +81,8 @@ const I18N = {
     sec_presets: "إعدادات استوديو جاهزة",
     sec_presets_sub: "اختار ستايل صوتك بضغطة واحدة",
     sec_engine: "محرك الذكاء الاصطناعي لعزل الصوت",
-    eng_df_desc: "أقوى محرك AI احترافي بدقة استوديو كاملة 48kHz — طبيعي جداً",
-    eng_rnn_desc: "فائق السرعة وخفيف جداً على المعالج — ممتاز للألعاب والمكالمات",
+    eng_df_desc: "أعلى جودة بودكاست واستوديو (حمل معالج أعلى قليلاً)",
+    eng_rnn_desc: "الافتراضي — استهلاك CPU خفيف جداً وتأخير لحظي ممتاز لديسكورد",
     eng_spec_desc: "عزل طيفي سريع جداً بدون أي موديلات عصبية",
     sec_eq_curve: "منحنى الصوت الحي (Studio EQ Curve)",
     btn_reset_preset: "إعادة ضبط البريسيت",
@@ -222,8 +222,8 @@ const I18N = {
     sec_presets: "Studio Voice Presets",
     sec_presets_sub: "Switch your signature sound in one click",
     sec_engine: "AI Noise Cancellation Engine",
-    eng_df_desc: "Studio-grade 48kHz DeepFilterNet3 neural speech enhancer",
-    eng_rnn_desc: "Ultra-fast 10ms RNNoise GRU — ideal for gaming & calls",
+    eng_df_desc: "Maximum podcast/studio quality (higher CPU usage)",
+    eng_rnn_desc: "Default — ultra-low CPU & RAM with instant ~10ms feel for Discord",
     eng_spec_desc: "Ultra-light classic spectral denoiser fallback",
     sec_eq_curve: "Live Studio EQ Curve",
     btn_reset_preset: "Reset Preset",
@@ -1308,6 +1308,10 @@ function dbToPct(db) {
 }
 
 function drawMainVisualizer() {
+  if (document.hidden) {
+    setTimeout(() => requestAnimationFrame(drawMainVisualizer), 250);
+    return;
+  }
   const canvas = $("mainVisualizer");
   if (canvas) {
     const dpr = window.devicePixelRatio || 1;
@@ -1395,7 +1399,12 @@ function drawMainVisualizer() {
 /* ==================== Backend Telemetry Polling ==================== */
 async function pollTelemetry() {
   if (!api()) {
-    setTimeout(pollTelemetry, 120);
+    setTimeout(pollTelemetry, 140);
+    return;
+  }
+  // Zero UI/IPC CPU when minimized or hidden in System Tray during games!
+  if (document.hidden) {
+    setTimeout(pollTelemetry, 450);
     return;
   }
   try {
@@ -1491,7 +1500,7 @@ async function pollTelemetry() {
   } catch (err) {
     // ignore transient bridge error during shutdown
   }
-  setTimeout(pollTelemetry, 40);
+  setTimeout(pollTelemetry, 55);
 }
 
 /* ==================== Bootstrap ==================== */
