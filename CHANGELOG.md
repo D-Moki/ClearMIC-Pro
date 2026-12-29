@@ -2,7 +2,7 @@
 
 All notable changes to **ClearMIC Pro** are documented in this file.
 
-## [Unreleased]
+## [3.7.0] - 2026-12-29
 ### Fixed
 - **RNNoise (the default engine) no longer echoes itself:** the original and the denoised voice were mixed 19 ms apart, which made it sound hollow. RNNoise now runs on its native 10 ms block, so its real delay is the advertised **10 ms** instead of `19.3 ms`, and the small dropouts right after it starts are gone.
 - **Outputs that are not at 48 kHz** (a 44.1 kHz headset or VB-Cable, for example) played at the wrong pitch with constant crackling.
