@@ -49,6 +49,7 @@ const I18N = {
     toast_exported: "تم تصدير البريسيتات إلى: ",
     toast_imported: "تم استيراد البريسيتات بنجاح: ",
     toast_hotkeys_saved: "تم تفعيل الاختصارات الجديدة فوراً! ✓",
+    toast_hotkey_needs_mod: "ضيف Ctrl أو Alt أو Win، لأن الحرف أو الرقم لوحده هيبطل يتكتب في أي برنامج",
     toast_preset_saved: "تم حفظ البريسيت بنجاح: ",
     toast_preset_deleted: "تم حذف البريسيت",
     cleaner_title: "تنظيف وتحسين ملفات الصوت (WAV / MP3 / M4A / FLAC / OGG)",
@@ -190,6 +191,7 @@ const I18N = {
     toast_exported: "Exported presets to: ",
     toast_imported: "Imported presets count: ",
     toast_hotkeys_saved: "Global hotkeys updated live! ✓",
+    toast_hotkey_needs_mod: "Add Ctrl, Alt or Win: a letter or digit on its own would stop working in every program",
     toast_preset_saved: "Custom preset saved: ",
     toast_preset_deleted: "Preset deleted",
     cleaner_title: "Audio File Cleaner (WAV / MP3 / M4A / FLAC / OGG)",
@@ -742,6 +744,15 @@ function setupEventListeners() {
   }
 
   // Hotkey Combo Recorder
+  // e.key follows the keyboard layout: on an Arabic one the M key says "ة", and Shift+1 says "!".
+  // Hotkeys work on the key itself, so whatever is not a Latin letter or digit is read from e.code.
+  const hotkeyName = (e) => {
+    if (/^Numpad[0-9]$/.test(e.code)) return e.code;
+    if (/^[a-z0-9]$/i.test(e.key)) return e.key.toUpperCase();
+    const physical = /^(?:Key|Digit)([A-Z0-9])$/.exec(e.code);
+    if (physical) return physical[1];
+    return e.key === " " ? "Space" : e.key;
+  };
   const bindHotkeyCapture = (id) => {
     const el = $(id);
     if (!el) return;
@@ -756,9 +767,12 @@ function setupEventListeners() {
       const k = e.key;
       const ignore = ["Control", "Alt", "Shift", "Meta"];
       if (ignore.includes(k)) return;
-      let label = k.length === 1 ? k.toUpperCase() : k;
-      if (k === " ") label = "Space";
-      if (/^F([1-9]|1[0-2])$/i.test(k)) label = k.toUpperCase();
+      const label = hotkeyName(e);
+      const typesText = label.length === 1 || label === "Space" || label.startsWith("Numpad");
+      if (typesText && !(e.ctrlKey || e.altKey || e.metaKey)) {
+        showToast(t("toast_hotkey_needs_mod"), true);
+        return;
+      }
       parts.push(label);
       el.value = parts.join("+");
     });

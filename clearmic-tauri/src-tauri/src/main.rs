@@ -1076,7 +1076,14 @@ fn parse_hotkey(spec: &str) -> Option<(u32, u32)> {
             _ => return None,
         }
     }
-    vk.map(|code| (mods, code))
+    let vk = vk?;
+    // A global hotkey swallows its keys in every program, so a bare "M" (or Shift+M) would make
+    // that letter impossible to type anywhere. F-keys, Pause, Insert... are fine on their own.
+    let types_text = vk == 0x20 || (0x30..=0x5A).contains(&vk) || (0x60..=0x69).contains(&vk);
+    if types_text && mods & (MOD_CONTROL | MOD_ALT | MOD_WIN) == 0 {
+        return None;
+    }
+    Some((mods, vk))
 }
 
 fn spawn_global_hotkeys(app: AppHandle) {
@@ -1277,4 +1284,20 @@ fn main() {
         hotkey_tid: AtomicU32::new(0),
     });
     app.run(|_, _| {});
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hotkeys_never_take_over_normal_typing() {
+        for ok in ["Ctrl+Shift+M", "Alt+1", "Win+Space", "Ctrl+Numpad5", "F8", "Shift+F8", "Pause", "Insert"] {
+            assert!(parse_hotkey(ok).is_some(), "{ok} should work");
+        }
+        for bad in ["M", "Shift+M", "5", "Space", "Numpad5", "Ctrl+Shift", "Ctrl+\u{629}", ""] {
+            assert!(parse_hotkey(bad).is_none(), "{bad:?} should be refused");
+        }
+        assert_eq!(parse_hotkey("ctrl + shift + m").map(|(_, vk)| vk), Some('M' as u32));
+    }
 }
