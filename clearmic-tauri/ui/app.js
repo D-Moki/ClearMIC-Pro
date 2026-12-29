@@ -52,7 +52,6 @@ const I18N = {
     toast_hotkey_needs_mod: "ضيف Ctrl أو Alt أو Win، لأن الحرف أو الرقم لوحده هيبطل يتكتب في أي برنامج",
     toast_preset_saved: "تم حفظ البريسيت بنجاح: ",
     toast_preset_deleted: "تم حذف البريسيت",
-    cleaner_title: "تنظيف وتحسين ملفات الصوت (WAV / MP3 / M4A / FLAC / OGG)",
     label_monitor_dev: "🎧 سماعة المراقبة (علشان تسمع نفسك)",
     label_monitor_vol: "صوت المراقبة",
     btn_monitor: "اسمع نفسك",
@@ -114,7 +113,7 @@ const I18N = {
     ab_stat_raw: "ضوضاء الخلفية الأصلية",
     ab_stat_clean: "ضوضاء بعد التنظيف",
     ab_stat_gain: "نسبة التحسّن",
-    cleaner_title: "تنظيف وتحسين ملفات الصوت (WAV / FLAC / OGG)",
+    cleaner_title: "تنظيف وتحسين ملفات الصوت (WAV / MP3 / M4A / FLAC / OGG)",
     cleaner_sub: "يعالج أي تسجيل بنفس قوة الذكاء الاصطناعي وسلسلة الاستوديو الحالية",
     btn_open_folder: "فتح مجلد الملفات",
     cleaner_pick_hint: "اختر ملف صوت لتنظيفه بجودة استوديو",
@@ -195,7 +194,6 @@ const I18N = {
     toast_hotkey_needs_mod: "Add Ctrl, Alt or Win: a letter or digit on its own would stop working in every program",
     toast_preset_saved: "Custom preset saved: ",
     toast_preset_deleted: "Preset deleted",
-    cleaner_title: "Audio File Cleaner (WAV / MP3 / M4A / FLAC / OGG)",
     label_monitor_dev: "🎧 Monitor Headphones",
     label_monitor_vol: "Monitor Volume",
     btn_monitor: "Hear Yourself",
@@ -256,7 +254,7 @@ const I18N = {
     ab_stat_raw: "Raw Noise Floor",
     ab_stat_clean: "Clean Noise Floor",
     ab_stat_gain: "SNR Improvement",
-    cleaner_title: "Audio File Cleaner (WAV / FLAC / OGG)",
+    cleaner_title: "Audio File Cleaner (WAV / MP3 / M4A / FLAC / OGG)",
     cleaner_sub: "Processes recordings with your active AI & Studio DSP chain",
     btn_open_folder: "Open Folder",
     cleaner_pick_hint: "Pick an audio recording to clean at studio quality",
@@ -1010,6 +1008,12 @@ async function refreshDevices(notify = false) {
   const info = await api().get_devices();
   if (info) {
     state.devices = info;
+    // VB-Cable was just installed and nothing is routed yet: use it, as the setup steps promise
+    const cable = info.outputs.find((d) => d.is_vb_cable);
+    if (cable && !state.settings.output_device) {
+      state.settings.output_device = cable.index;
+      await api().set_devices(state.settings.input_device, cable.index, state.settings.monitor_device);
+    }
     populateDeviceSelects();
     if (notify) showToast(t("toast_devices_refreshed"));
   }
