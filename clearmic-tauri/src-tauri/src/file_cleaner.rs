@@ -14,7 +14,7 @@ use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
 
 use crate::denoiser::NoiseSuppressor;
-use crate::dsp::StudioDsp;
+use crate::dsp::{StudioDsp, LOOKAHEAD_SAMPLES};
 use crate::presets::{AppSettings, BLOCK_SIZE, SAMPLE_RATE};
 
 /// High-quality 4-point Catmull-Rom Cubic Hermite resampler (eliminates linear aliasing).
@@ -92,30 +92,28 @@ where
     padded.resize(work.len() + pad_tail, 0.0);
 
     let total = padded.len();
-    let mut processed = Vec::with_capacity(total);
+    let block = suppressor.block_size();
+    let mut processed = Vec::with_capacity(total + block);
 
-    for (bi, chunk) in padded.chunks(BLOCK_SIZE).enumerate() {
-        let mut blk = vec![0.0_f32; BLOCK_SIZE];
+    for (bi, chunk) in padded.chunks(block).enumerate() {
+        let mut blk = vec![0.0_f32; block];
         blk[..chunk.len()].copy_from_slice(chunk);
         dsp.process_pre(&mut blk, settings);
         let sp = suppressor.process(&mut blk, settings.denoise_strength, settings.adaptive_denoise);
         dsp.process_post(&mut blk, settings, sp);
         processed.extend_from_slice(&blk);
         if bi % 8 == 0 {
-            on_progress(((bi * BLOCK_SIZE) as f32 / total.max(1) as f32).min(0.98));
+            on_progress(((bi * block) as f32 / total.max(1) as f32).min(0.98));
         }
     }
 
-    let delay = if suppressor.engine_name == "deepfilter" {
-        (suppressor.latency_ms * SAMPLE_RATE as f32 / 1000.0) as usize
-    } else {
-        0
-    };
-    let clean_48k = if delay > 0 && processed.len() >= delay + work.len() {
-        &processed[delay..delay + work.len()]
-    } else {
-        &processed[..work.len().min(processed.len())]
-    };
+    // Cut the processing delay off the front so the result lines up with the original
+    // (`pad_tail` is longer than any engine's delay, so the end is never lost).
+    let mut delay = suppressor.delay_samples();
+    if settings.limiter_enabled {
+        delay += LOOKAHEAD_SAMPLES;
+    }
+    let clean_48k = &processed[delay..delay + work.len()];
 
     let clean_floor = estimate_noise_floor_db(clean_48k, BLOCK_SIZE);
     let improvement = (raw_floor - clean_floor).max(0.0);

@@ -17,7 +17,7 @@ use serde::Serialize;
 use crate::denoiser::NoiseSuppressor;
 use crate::dsp::{lin_to_db, StudioDsp};
 use crate::file_cleaner::resample_linear;
-use crate::presets::{AppSettings, BLOCK_SIZE, SAMPLE_RATE};
+use crate::presets::{AppSettings, SAMPLE_RATE};
 
 const FFT_SIZE: usize = 1024;
 const SPEC_BINS: usize = 64;
@@ -808,8 +808,9 @@ fn dsp_worker_loop(
     let mut viz_raw = vec![0.0_f32; FFT_SIZE];
     let mut viz_out = vec![0.0_f32; FFT_SIZE];
     let mut in_fifo = VecDeque::<f32>::with_capacity(4096);
-    let mut raw_blk = vec![0.0_f32; BLOCK_SIZE];
-    let mut out_blk = vec![0.0_f32; BLOCK_SIZE];
+    let mut block = suppressor.block_size();
+    let mut raw_blk = vec![0.0_f32; block];
+    let mut out_blk = vec![0.0_f32; block];
     let mut nr_smooth = 0.0_f32;
     let mut cpu_smooth = 0.0_f32;
     let mut viz_counter = 0u32;
@@ -833,6 +834,9 @@ fn dsp_worker_loop(
                 if let Ok(mut st) = engine_status.lock() {
                     *st = status;
                 }
+                block = suppressor.block_size();
+                raw_blk.resize(block, 0.0);
+                out_blk.resize(block, 0.0);
             }
         }
 
@@ -843,8 +847,8 @@ fn dsp_worker_loop(
             in_fifo.extend(resampled.iter().copied());
         }
 
-        // Process in consistent 10.67 ms (512-sample) blocks — zero per-block heap allocation!
-        while in_fifo.len() >= BLOCK_SIZE {
+        // Process in the engine's own block (10 ms RNNoise, 10.67 ms others) — zero per-block heap allocation!
+        while in_fifo.len() >= block {
             let t0 = Instant::now();
             for v in raw_blk.iter_mut() {
                 *v = in_fifo.pop_front().unwrap_or(0.0);
@@ -869,7 +873,7 @@ fn dsp_worker_loop(
                 for &v in raw_blk.iter() {
                     sq += (v as f64) * (v as f64);
                 }
-                let in_db = lin_to_db((sq / BLOCK_SIZE as f64 + 1e-12).sqrt() as f32);
+                let in_db = lin_to_db((sq / block as f64 + 1e-12).sqrt() as f32);
                 (in_db, -90.0, -90.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
             } else if s.enabled {
                 dsp.process_pre(&mut out_blk, &s);
@@ -896,7 +900,7 @@ fn dsp_worker_loop(
                         pk = v.abs();
                     }
                 }
-                let db = lin_to_db((sq / BLOCK_SIZE as f64 + 1e-12).sqrt() as f32);
+                let db = lin_to_db((sq / block as f64 + 1e-12).sqrt() as f32);
                 (db, db, lin_to_db(pk), 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
             };
 
@@ -908,7 +912,7 @@ fn dsp_worker_loop(
             }
 
             let elapsed_ms = t0.elapsed().as_secs_f32() * 1000.0;
-            let budget_ms = (BLOCK_SIZE as f32 / SAMPLE_RATE as f32) * 1000.0;
+            let budget_ms = (block as f32 / SAMPLE_RATE as f32) * 1000.0;
             let cpu = ((elapsed_ms / budget_ms) * 100.0).min(100.0);
             cpu_smooth = cpu_smooth * 0.85 + cpu * 0.15;
 
@@ -920,13 +924,13 @@ fn dsp_worker_loop(
             nr_smooth = nr_smooth * 0.8 + nr_inst * 0.2;
 
             // Shift visualizer windows
-            let shift = BLOCK_SIZE.min(FFT_SIZE);
+            let shift = block.min(FFT_SIZE);
             viz_raw.copy_within(shift..FFT_SIZE, 0);
-            viz_raw[FFT_SIZE - shift..].copy_from_slice(&raw_blk[BLOCK_SIZE - shift..]);
+            viz_raw[FFT_SIZE - shift..].copy_from_slice(&raw_blk[block - shift..]);
             viz_out.copy_within(shift..FFT_SIZE, 0);
-            viz_out[FFT_SIZE - shift..].copy_from_slice(&out_blk[BLOCK_SIZE - shift..]);
+            viz_out[FFT_SIZE - shift..].copy_from_slice(&out_blk[block - shift..]);
 
-            // Throttle expensive FFT + telemetry snapshots to ~16 Hz (every 6th 10.67 ms block)
+            // Throttle expensive FFT + telemetry snapshots to ~16 Hz (every 6th block)
             viz_counter = viz_counter.wrapping_add(1);
             if viz_counter % 6 == 0 {
                 let ring_ms = primary_ring.lock().map(|r| r.buffered_ms()).unwrap_or(0.0);

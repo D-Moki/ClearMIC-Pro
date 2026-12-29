@@ -177,7 +177,7 @@ impl Biquad {
     }
 }
 
-const LOOKAHEAD_SAMPLES: usize = 96; // 2 ms @ 48 kHz ultra-low-latency lookahead limiter
+pub const LOOKAHEAD_SAMPLES: usize = 96; // 2 ms @ 48 kHz ultra-low-latency lookahead limiter
 
 #[derive(Default, Clone, Copy)]
 pub struct DspMetrics {

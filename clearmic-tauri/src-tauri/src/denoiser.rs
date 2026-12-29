@@ -14,7 +14,7 @@ use ort::session::{builder::GraphOptimizationLevel, Session};
 use ort::value::TensorRef;
 use rustfft::{num_complex::Complex, FftPlanner};
 
-use crate::presets::app_dir;
+use crate::presets::{app_dir, BLOCK_SIZE};
 
 const DF_FRAME: usize = 512;
 const DF_DELAY: usize = 1536; // 3 * 512 = 32 ms algorithmic delay
@@ -404,71 +404,62 @@ impl DeepFilterStream {
 // =========================================================================
 // Pure-Rust RNNoise (nnnoiseless) — 480 samples / 10 ms frame
 // =========================================================================
+const RN_FRAME: usize = DenoiseState::FRAME_SIZE;
+
 struct RnnoiseStream {
     state: Box<DenoiseState<'static>>,
-    in_fifo: VecDeque<f32>,
-    out_fifo: VecDeque<f32>,
+    dry_delay: VecDeque<f32>,
+    inp: Vec<f32>,
+    out: Vec<f32>,
     last_prob: f32,
 }
 
 impl RnnoiseStream {
     fn new() -> Self {
-        Self {
+        let mut s = Self {
             state: DenoiseState::new(),
-            in_fifo: VecDeque::with_capacity(2048),
-            out_fifo: VecDeque::with_capacity(2048),
+            dry_delay: VecDeque::with_capacity(RN_FRAME * 2),
+            inp: vec![0.0; RN_FRAME],
+            out: vec![0.0; RN_FRAME],
             last_prob: 0.0,
-        }
+        };
+        s.reset();
+        s
     }
 
     fn reset(&mut self) {
         self.state = DenoiseState::new();
-        self.in_fifo.clear();
-        self.out_fifo.clear();
+        // RNNoise returns every frame one frame late (overlap-add). The dry signal has to wait
+        // just as long, otherwise blending the two is an echo (comb filter), not a mix.
+        self.dry_delay.clear();
+        self.dry_delay.extend(std::iter::repeat(0.0).take(RN_FRAME));
         self.last_prob = 0.0;
     }
 
+    /// `samples` must hold whole 480-sample frames (see `NoiseSuppressor::block_size`).
     fn process(&mut self, samples: &mut [f32], strength: f32, adaptive: bool) -> Option<f32> {
-        let n = samples.len();
-        if n == 0 {
-            return Some(self.last_prob);
-        }
-        for &x in samples.iter() {
-            self.in_fifo.push_back(x);
-        }
-
-        let fsize = DenoiseState::FRAME_SIZE;
-        let mut inp = vec![0.0_f32; fsize];
-        let mut out = vec![0.0_f32; fsize];
-        let mut prob_sum = 0.0_f32;
-        let mut count = 0usize;
-
-        while self.in_fifo.len() >= fsize {
-            for s in inp.iter_mut() {
-                // nnnoiseless expects 16-bit PCM scale [-32768..32767]
-                *s = self.in_fifo.pop_front().unwrap_or(0.0).clamp(-1.0, 1.0) * 32767.0;
-            }
-            let p = self.state.process_frame(&mut out, &inp);
-            prob_sum += p;
-            count += 1;
-            for &y in out.iter() {
-                self.out_fifo.push_back((y / 32767.0).clamp(-1.0, 1.0));
-            }
-        }
-        if count > 0 {
-            self.last_prob = prob_sum / count as f32;
-        }
-
+        debug_assert_eq!(samples.len() % RN_FRAME, 0, "RNNoise needs whole frames");
         let base_mix = strength.clamp(0.0, 1.0);
-        let mix = if adaptive && self.last_prob > 0.55 {
-            (base_mix * (1.0 - 0.14 * ((self.last_prob - 0.55) / 0.45))).clamp(0.45, 1.0)
-        } else {
-            base_mix
-        };
-        for x in samples.iter_mut() {
-            let wet = self.out_fifo.pop_front().unwrap_or(0.0);
-            let y = wet * mix + *x * (1.0 - mix);
-            *x = if y.is_finite() { y } else { 0.0 };
+
+        for frame in samples.chunks_exact_mut(RN_FRAME) {
+            for (dst, &x) in self.inp.iter_mut().zip(frame.iter()) {
+                // nnnoiseless expects 16-bit PCM scale [-32768..32767]
+                *dst = x.clamp(-1.0, 1.0) * 32767.0;
+            }
+            self.last_prob = self.state.process_frame(&mut self.out, &self.inp);
+
+            let mix = if adaptive && self.last_prob > 0.55 {
+                (base_mix * (1.0 - 0.14 * ((self.last_prob - 0.55) / 0.45))).clamp(0.45, 1.0)
+            } else {
+                base_mix
+            };
+            for (x, &y) in frame.iter_mut().zip(self.out.iter()) {
+                self.dry_delay.push_back(*x);
+                let dry = self.dry_delay.pop_front().unwrap_or(0.0);
+                let wet = (y / 32767.0).clamp(-1.0, 1.0);
+                let blended = wet * mix + dry * (1.0 - mix);
+                *x = if blended.is_finite() { blended } else { 0.0 };
+            }
         }
         Some(self.last_prob)
     }
@@ -661,6 +652,24 @@ impl NoiseSuppressor {
         self.status_text.clone()
     }
 
+    /// Samples to pass to `process` at a time. Matching the engine's own frame means nothing has
+    /// to be queued between calls, which would add delay on top of `delay_samples`.
+    pub fn block_size(&self) -> usize {
+        match &self.inner {
+            EngineImpl::Rnnoise(_) => RN_FRAME,
+            EngineImpl::DeepFilter(_) | EngineImpl::Spectral(_) => BLOCK_SIZE,
+        }
+    }
+
+    /// How far the output lags the input, in samples.
+    pub fn delay_samples(&self) -> usize {
+        match &self.inner {
+            EngineImpl::DeepFilter(_) => DF_DELAY,
+            EngineImpl::Rnnoise(_) => RN_FRAME,
+            EngineImpl::Spectral(_) => SP_FFT - SP_HOP,
+        }
+    }
+
     #[allow(dead_code)]
     pub fn reset(&mut self) {
         match &mut self.inner {
@@ -677,5 +686,73 @@ impl NoiseSuppressor {
             EngineImpl::Rnnoise(s) => s.process(samples, strength, adaptive),
             EngineImpl::Spectral(s) => s.process(samples, strength),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two seconds of something voice-like: a wobbling 140 Hz pitch with harmonics, in syllables.
+    fn voice() -> Vec<f32> {
+        let mut phase = 0.0_f32;
+        (0..96_000)
+            .map(|i| {
+                let t = i as f32 / 48_000.0;
+                phase += std::f32::consts::TAU * (140.0 + 18.0 * (5.0 * t).sin()) / 48_000.0;
+                let tone: f32 = (1..=18).map(|h| (phase * h as f32).sin() / h as f32).sum();
+                0.12 * tone * (0.55 + 0.45 * (std::f32::consts::TAU * 3.5 * t).sin())
+            })
+            .collect()
+    }
+
+    fn run(engine: &str, input: &[f32], strength: f32) -> (Vec<f32>, usize) {
+        let mut ns = NoiseSuppressor::new_with_gpu(engine, false);
+        let mut out = input.to_vec();
+        for blk in out.chunks_exact_mut(ns.block_size()) {
+            ns.process(blk, strength, false);
+        }
+        (out, ns.delay_samples())
+    }
+
+    /// Lag (in samples) at which `out` matches `input` best.
+    fn best_lag(input: &[f32], out: &[f32]) -> usize {
+        let score = |lag: usize| -> f32 {
+            (30_000..50_000).map(|i| out[i] * input[i - lag]).sum()
+        };
+        (0..1500).max_by(|&a, &b| score(a).total_cmp(&score(b))).unwrap()
+    }
+
+    #[test]
+    fn denoised_audio_lags_by_the_reported_delay() {
+        let x = voice();
+        for engine in ["rnnoise", "spectral"] {
+            let (wet, delay) = run(engine, &x, 100.0);
+            // The engines also filter the sound, which can move the best match by a sample or so.
+            let lag = best_lag(&x, &wet);
+            assert!(lag.abs_diff(delay) <= 2, "{engine}: lags {lag}, reports {delay}");
+        }
+    }
+
+    #[test]
+    fn rnnoise_dry_signal_is_delayed_like_the_denoised_one() {
+        let x = voice();
+        let (dry, delay) = run("rnnoise", &x, 0.0);
+        let whole = dry.len() / RN_FRAME * RN_FRAME;
+        assert_eq!(dry[delay..whole], x[..whole - delay]);
+    }
+
+    #[test]
+    fn rnnoise_starts_without_gaps() {
+        let mut seed = 1u32;
+        let hiss: Vec<f32> = (0..9_600)
+            .map(|_| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (seed >> 8) as f32 / 8_388_608.0 * 0.2 - 0.2
+            })
+            .collect();
+        let (out, delay) = run("rnnoise", &hiss, 100.0);
+        let silent = out[delay..].chunks_exact(16).filter(|c| c.iter().all(|&v| v == 0.0)).count();
+        assert_eq!(silent, 0);
     }
 }
