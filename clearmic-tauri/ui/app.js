@@ -582,13 +582,24 @@ function renderPresets() {
     const name = state.lang === "ar" ? p.name_ar : p.name_en;
     const desc = state.lang === "ar" ? p.desc_ar : p.desc_en;
     btn.innerHTML = `
-      ${isCustom ? `<span class="preset-del" data-del="${key}" title="Delete">×</span>` : ""}
       <div class="preset-top">
         <div class="preset-icon">${PRESET_ICONS[p.icon] || PRESET_ICONS.mic}</div>
-        <div class="preset-name">${name}</div>
+        <div class="preset-name"></div>
       </div>
-      <div class="preset-desc">${desc}</div>
+      <div class="preset-desc"></div>
     `;
+    // Custom presets can come from a file somebody shared. Insert their text as text: as HTML, a
+    // name could carry a script that controls the app.
+    btn.querySelector(".preset-name").textContent = name;
+    btn.querySelector(".preset-desc").textContent = desc;
+    if (isCustom) {
+      const del = document.createElement("span");
+      del.className = "preset-del";
+      del.dataset.del = key;
+      del.title = "Delete";
+      del.textContent = "×";
+      btn.prepend(del);
+    }
     btn.addEventListener("click", async (ev) => {
       if (ev.target && ev.target.dataset && ev.target.dataset.del) {
         ev.stopPropagation();
