@@ -4,7 +4,7 @@ use std::fs;
 use std::path::PathBuf;
 
 pub const SAMPLE_RATE: u32 = 48_000;
-pub const BLOCK_SIZE: usize = 960; // 20 ms at 48 kHz
+pub const BLOCK_SIZE: usize = 512; // 10.67 ms at 48 kHz — matches DeepFilterNet3 native hop for ultra-low latency!
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -50,7 +50,7 @@ impl Default for AppSettings {
             enabled: true,
             muted: false,
             engine: "deepfilter".into(),
-            gpu_enabled: true,
+            gpu_enabled: false, // CPU is dramatically faster & zero-stutter for 512-sample streaming RNN frames!
             preset: "studio_broadcast".into(),
             language: "ar".into(),
             hotkey_mute: "Ctrl+Shift+M".into(),

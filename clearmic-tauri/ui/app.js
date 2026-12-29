@@ -72,7 +72,7 @@ const I18N = {
     desc_dereverb: "يشيل الصدى والفراغ اللي بيبان بعد إزالة الدوشة",
     lbl_declick: "إزالة طقطقة الفم والنفس (De-Click)",
     desc_declick: "يلغي صوت طقطقة الشفايف واللسان والكليكات الصغيرة",
-    lbl_gpu: "⚡ تسريع كارت الشاشة (DirectML GPU)",
+    lbl_gpu: "⚡ DirectML GPU (تجريبي — يرجع للـ CPU تلقائي)",
     lbl_adaptive: "عزل متكيّف (ضد الصوت المائي)",
     lbl_agc: "تثبيت الصوت تلقائياً (Auto-Gain)",
     btn_calibrate: "🎯 قِس دوشة أوضتك (2 ثانية)",
@@ -96,7 +96,7 @@ const I18N = {
     lbl_gate: "بوابة الضوضاء الذكية (Smart Gate)",
     desc_gate: "تخفي الخلفية تماماً في السكوت بدون ما تقطع آخر الكلام",
     lbl_gate_thresh: "حد البوابة (Threshold)",
-    lbl_limiter: "مانع التقطيع والتشويش (Limiter -1dB)",
+    lbl_limiter: "مانع التقطيع الاستباقي (Lookahead Limiter 2ms)",
     desc_limiter: "يمنع أي خشولة أو كليبينج لو صوتك علي فجأة",
     tip_egypt_hum: "💡 نصيحة: لو بتستخدم مايك بسلك أو لابتوب في مصر، خلي فلتر الكهرباء على 50Hz علشان يقضي على الزنّة الكهربائية الخفية!",
     ab_title: "اسمع الفرق بنفسك (قبل / بعد)",
@@ -213,7 +213,7 @@ const I18N = {
     desc_dereverb: "Tightens hollow room echo tails between words",
     lbl_declick: "De-Click / Mouth Noise",
     desc_declick: "Suppresses subtle lip smacks, tongue clicks & sharp ticks",
-    lbl_gpu: "⚡ GPU Acceleration (DirectML)",
+    lbl_gpu: "⚡ DirectML GPU (Experimental — Auto-CPU)",
     lbl_adaptive: "Adaptive AI (Anti-Watery)",
     lbl_agc: "Speech Auto-Gain Leveler",
     btn_calibrate: "🎯 Auto-Calibrate Room (2s)",
@@ -237,7 +237,7 @@ const I18N = {
     lbl_gate: "Smart Noise Gate",
     desc_gate: "Silences room noise smoothly without clipping word endings",
     lbl_gate_thresh: "Gate Threshold",
-    lbl_limiter: "True-Peak Limiter (-1dB)",
+    lbl_limiter: "Lookahead Limiter (2ms • -1dB)",
     desc_limiter: "Prevents clipping & harsh distortion even on loud peaks",
     tip_egypt_hum: "💡 Tip: Use 50 Hz notch in Egypt/Europe/MENA (or 60 Hz in US) to eliminate hidden power-line buzz on 3.5mm mics!",
     ab_title: "Hear the Difference (A/B Studio)",
@@ -456,7 +456,7 @@ function syncControlsFromSettings() {
   if ($("toggle_limiter_enabled")) $("toggle_limiter_enabled").checked = !!s.limiter_enabled;
   if ($("toggle_adaptive_denoise")) $("toggle_adaptive_denoise").checked = s.adaptive_denoise !== false;
   if ($("toggle_auto_gain_enabled")) $("toggle_auto_gain_enabled").checked = s.auto_gain_enabled !== false;
-  if ($("toggle_gpu_enabled")) $("toggle_gpu_enabled").checked = s.gpu_enabled !== false;
+  if ($("toggle_gpu_enabled")) $("toggle_gpu_enabled").checked = !!s.gpu_enabled;
 
   // Hum segmented control
   document.querySelectorAll("#humSeg .seg-btn").forEach((b) => {

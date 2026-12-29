@@ -29,7 +29,7 @@
 | **RNNoise** | Pure-Rust GRU (`nnnoiseless`) | `10 ms` | Competitive gaming & ultra-low-latency calls |
 | **Spectral DSP** | Pure-Rust overlap-add Wiener (`rustfft`) | `10.7 ms` | Ultra-light fallback on any machine |
 
-- **GPU Acceleration (DirectML / DX12)** works out of the box on NVIDIA RTX, AMD Radeon, and Intel Iris/Arc GPUs — with instant live toggle & graceful CPU fallback.
+- **Low-Latency CPU Default + Optional DirectML GPU** — DeepFilterNet3 runs smoothly at `3.8×–5×` faster than real-time on CPU with zero stuttering. Enabling DirectML GPU runs an automatic streaming benchmark and falls back cleanly to CPU if DX12 per-frame sync exceeds real-time budget.
 - **Adaptive AI Attenuation** keeps full aggressive noise suppression during silence while remaining ultra-natural during fast speech (no underwater artifacts).
 
 ### 🎛️ Zero-Allocation Broadcast Studio DSP Chain
@@ -43,7 +43,7 @@
 - **Smart Room De-Reverb** (envelope-tail hollow echo reducer)
 - **Smart Noise Gate / Downward Expander** (hysteresis + VAD-assisted hold)
 - **Speech-Only Auto-Gain Broadcast Leveler** (targets `-18.5 dBFS` active speech RMS)
-- **Opto Vocal Compressor** + **True 4 ms Lookahead Limiter** (`-1.0 dBFS` ceiling)
+- **Opto Vocal Compressor** + **True 2 ms Lookahead Limiter** (`-1.0 dBFS` ceiling)
 - **4-Point Catmull-Rom Cubic Hermite Resampler** for clean `44.1 kHz ↔ 48 kHz` conversion
 
 ### 🚀 Studio UX & Power-User Tools
@@ -77,7 +77,7 @@ flowchart LR
 
 ## 📦 Installation & Virtual Mic Setup
 
-1. Download **`ClearMIC_Pro_Setup.exe`** (~`24.3 MB`) from the **[Latest Release (v3.3.0)](https://github.com/D-Moki/ClearMIC-Pro/releases/latest)** and run it.
+1. Download **`ClearMIC_Pro_Setup.exe`** (~`24.3 MB`) from the **[Latest Release (v3.5.0)](https://github.com/D-Moki/ClearMIC-Pro/releases/latest)** and run it.
 2. *(Optional, to route clean mic audio into Discord, Zoom, OBS, or Windows)*:
    - Open the **Virtual Mic Setup** tab and click **Auto-Install VB-Cable** (or manually install **[VB-Cable](https://vb-audio.com/Cable/)**).
    - Inside **ClearMIC Pro**, pick your real microphone as **Input** and **`CABLE Input (VB-Audio Virtual Cable)`** as **Output** (auto-selected once detected).

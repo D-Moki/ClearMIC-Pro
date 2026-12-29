@@ -177,7 +177,7 @@ impl Biquad {
     }
 }
 
-const LOOKAHEAD_SAMPLES: usize = 192; // 4 ms @ 48 kHz true lookahead limiter
+const LOOKAHEAD_SAMPLES: usize = 96; // 2 ms @ 48 kHz ultra-low-latency lookahead limiter
 
 #[derive(Default, Clone, Copy)]
 pub struct DspMetrics {
@@ -724,7 +724,7 @@ impl StudioDsp {
         }
         self.last_out_gain = target_out;
 
-        // 8) True 4ms Lookahead Limiter (-1.0 dBFS ceiling, zero harsh clipping!)
+        // 8) True 2ms Lookahead Limiter (-1.0 dBFS ceiling, zero harsh clipping!)
         let mut out_sq = 0.0_f64;
         let mut out_peak = 0.0_f32;
         if s.limiter_enabled {

@@ -9,7 +9,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{SampleFormat, Stream, StreamConfig};
+use cpal::{BufferSize, SampleFormat, Stream, StreamConfig};
 use crossbeam_channel::{bounded, unbounded, Receiver, Sender};
 use rustfft::{num_complex::Complex, FftPlanner};
 use serde::Serialize;
@@ -176,14 +176,19 @@ impl OutputRing {
     }
 
     fn push(&mut self, samples: &[f32]) {
-        // Bound latency at ~110 ms
-        let max_fill = 5280usize;
+        // Ultra-tight latency ceiling: keep ring buffer under ~30 ms (1440 samples @ 48 kHz)
+        // Eliminates the old 110 ms queue bloat that caused noticeable delay in Discord!
+        let max_fill = 1440usize;
         if self.buf.len() + samples.len() > max_fill {
             let drop = (self.buf.len() + samples.len()) - max_fill;
             let to_drain = drop.min(self.buf.len());
             self.buf.drain(..to_drain);
         }
         self.buf.extend(samples.iter().copied());
+    }
+
+    fn buffered_ms(&self) -> f32 {
+        (self.buf.len() as f32 / SAMPLE_RATE as f32) * 1000.0
     }
 
     fn pop_into(&mut self, out: &mut [f32], channels: usize, gain: f32) {
@@ -516,39 +521,47 @@ fn open_input_device(
         };
         let sr = def_cfg.sample_rate().0;
         let ch = def_cfg.channels() as usize;
-        let cfg: StreamConfig = def_cfg.clone().into();
+        let mut cfg_low: StreamConfig = def_cfg.clone().into();
+        cfg_low.buffer_size = BufferSize::Fixed(512);
+        let cfg_def: StreamConfig = def_cfg.clone().into();
         let tx = audio_tx.clone();
         let cm = Arc::clone(&ch_mode);
 
-        let stream_res = match def_cfg.sample_format() {
-            SampleFormat::F32 => dev.build_input_stream(
-                &cfg,
-                move |data: &[f32], _| {
-                    let mode = cm.load(Ordering::Relaxed);
-                    let mut mono = Vec::with_capacity(data.len() / ch.max(1) + 1);
-                    for frame in data.chunks(ch.max(1)) {
-                        mono.push(extract_mono_f32(frame, mode));
-                    }
-                    let _ = tx.try_send((mono, sr));
-                },
-                |_| {},
-                None,
-            ),
-            SampleFormat::I16 => dev.build_input_stream(
-                &cfg,
-                move |data: &[i16], _| {
-                    let mode = cm.load(Ordering::Relaxed);
-                    let mut mono = Vec::with_capacity(data.len() / ch.max(1) + 1);
-                    for frame in data.chunks(ch.max(1)) {
-                        mono.push(extract_mono_i16(frame, mode));
-                    }
-                    let _ = tx.try_send((mono, sr));
-                },
-                |_| {},
-                None,
-            ),
-            _ => continue,
+        let build_in = |cfg: &StreamConfig| {
+            let tx_i = tx.clone();
+            let cm_i = Arc::clone(&cm);
+            match def_cfg.sample_format() {
+                SampleFormat::F32 => dev.build_input_stream(
+                    cfg,
+                    move |data: &[f32], _| {
+                        let mode = cm_i.load(Ordering::Relaxed);
+                        let mut mono = Vec::with_capacity(data.len() / ch.max(1) + 1);
+                        for frame in data.chunks(ch.max(1)) {
+                            mono.push(extract_mono_f32(frame, mode));
+                        }
+                        let _ = tx_i.try_send((mono, sr));
+                    },
+                    |_| {},
+                    None,
+                ),
+                SampleFormat::I16 => dev.build_input_stream(
+                    cfg,
+                    move |data: &[i16], _| {
+                        let mode = cm_i.load(Ordering::Relaxed);
+                        let mut mono = Vec::with_capacity(data.len() / ch.max(1) + 1);
+                        for frame in data.chunks(ch.max(1)) {
+                            mono.push(extract_mono_i16(frame, mode));
+                        }
+                        let _ = tx_i.try_send((mono, sr));
+                    },
+                    |_| {},
+                    None,
+                ),
+                _ => Err(cpal::BuildStreamError::StreamConfigNotSupported),
+            }
         };
+
+        let stream_res = build_in(&cfg_low).or_else(|_| build_in(&cfg_def));
 
         match stream_res {
             Ok(stream) => {
@@ -594,31 +607,31 @@ pub fn open_output_device(
     let def_cfg = dev.default_output_config().ok()?;
     let sr = def_cfg.sample_rate().0;
     let ch = def_cfg.channels() as usize;
-    let cfg: StreamConfig = def_cfg.clone().into();
+    let mut cfg_low: StreamConfig = def_cfg.clone().into();
+    cfg_low.buffer_size = BufferSize::Fixed(512);
+    let cfg_def: StreamConfig = def_cfg.clone().into();
     let vol_fn = Arc::new(vol_fn);
 
-    let stream_res = match def_cfg.sample_format() {
-        SampleFormat::F32 => {
-            let v = Arc::clone(&vol_fn);
-            dev.build_output_stream(
-                &cfg,
+    let build_out = |cfg: &StreamConfig| {
+        let r_i = Arc::clone(&ring);
+        let v_i = Arc::clone(&vol_fn);
+        match def_cfg.sample_format() {
+            SampleFormat::F32 => dev.build_output_stream(
+                cfg,
                 move |data: &mut [f32], _| {
-                    if let Ok(mut r) = ring.lock() {
-                        r.pop_into(data, ch.max(1), v());
+                    if let Ok(mut r) = r_i.lock() {
+                        r.pop_into(data, ch.max(1), v_i());
                     }
                 },
                 |_| {},
                 None,
-            )
-        }
-        SampleFormat::I16 => {
-            let v = Arc::clone(&vol_fn);
-            dev.build_output_stream(
-                &cfg,
+            ),
+            SampleFormat::I16 => dev.build_output_stream(
+                cfg,
                 move |data: &mut [i16], _| {
                     let mut tmp = vec![0.0_f32; data.len()];
-                    if let Ok(mut r) = ring.lock() {
-                        r.pop_into(&mut tmp, ch.max(1), v());
+                    if let Ok(mut r) = r_i.lock() {
+                        r.pop_into(&mut tmp, ch.max(1), v_i());
                     }
                     for (dst, &src) in data.iter_mut().zip(tmp.iter()) {
                         *dst = (src.clamp(-1.0, 1.0) * 32767.0) as i16;
@@ -626,12 +639,12 @@ pub fn open_output_device(
                 },
                 |_| {},
                 None,
-            )
+            ),
+            _ => Err(cpal::BuildStreamError::StreamConfigNotSupported),
         }
-        _ => return None,
     };
 
-    let stream = stream_res.ok()?;
+    let stream = build_out(&cfg_low).or_else(|_| build_out(&cfg_def)).ok()?;
     stream.play().ok()?;
     Some((stream, target_name.to_string(), sr))
 }
@@ -898,6 +911,8 @@ fn dsp_worker_loop(
             viz_out.copy_within(shift..FFT_SIZE, 0);
             viz_out[FFT_SIZE - shift..].copy_from_slice(&out_blk[BLOCK_SIZE - shift..]);
 
+            let ring_ms = primary_ring.lock().map(|r| r.buffered_ms()).unwrap_or(0.0);
+            let lim_ms = if s.enabled && s.limiter_enabled { 2.0 } else { 0.0 };
             if let Ok(mut t) = telemetry.lock() {
                 t.rms_in_db = (rms_in * 10.0).round() / 10.0;
                 t.rms_out_db = (rms_out * 10.0).round() / 10.0;
@@ -910,7 +925,8 @@ fn dsp_worker_loop(
                 t.agc_gain_db = (agc_db * 10.0).round() / 10.0;
                 t.declick_count = dsp.metrics.declick_count;
                 t.gpu_active = suppressor.gpu_active;
-                t.latency_ms = ((algo_lat + budget_ms) * 10.0).round() / 10.0;
+                // True end-to-end estimate: algo + block + ring + 2ms limiter
+                t.latency_ms = ((algo_lat + budget_ms + ring_ms + lim_ms) * 10.0).round() / 10.0;
                 t.cpu_percent = (cpu_smooth * 10.0).round() / 10.0;
                 t.wave_raw = downsample_wave(&viz_raw);
                 t.wave_out = downsample_wave(&viz_out);

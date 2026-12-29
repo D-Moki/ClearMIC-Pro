@@ -2,6 +2,17 @@
 
 All notable changes to **ClearMIC Pro** are documented in this file.
 
+## [3.5.0] - 2026-12-29
+### Fixed
+- **Fixed DirectML GPU Audio Stuttering:** Added a live 4-frame streaming self-benchmark on DirectML GPU sessions. When per-frame DX12 sync overhead exceeds the 10.7 ms real-time budget (common with small stateful RNN graphs), ClearMIC Pro automatically rejects GPU and switches cleanly to ultra-fast CPU inference (`3.8×–5×` faster than real-time). Changed default to `gpu_enabled: false` and marked DirectML as experimental.
+- **Massively Reduced Discord / Live Mic Delay (~3×–4× lower latency):**
+  - Lowered DSP processing block size from `960` (`20 ms`) to **`512` (`10.67 ms`)**, matching DeepFilterNet3's native frame hop.
+  - Removed the redundant `512`-sample output FIFO prime delay (`-10.7 ms`).
+  - Tightened `OutputRing` buffer cap from `5280` (`110 ms`) to **`1440` (`30 ms`)**, eliminating runaway queue lag.
+  - Requested **`BufferSize::Fixed(512)`** on both WASAPI input and output streams (with automatic fallback to device default).
+  - Reduced Lookahead Limiter from `4 ms` to **`2 ms`** (`96` samples).
+  - Updated live telemetry to report **true end-to-end latency** (algorithmic + block + ring + limiter).
+
 ## [3.3.0] - 2026-12-29
 ### Added
 - **One-Click VB-Cable Virtual Mic Auto-Installer** in the Setup view — downloads the official `VBCABLE_Driver_Pack46.zip` (with automatic fallback), extracts it cleanly, and launches `VBCABLE_Setup_x64.exe` as Administrator with live step-by-step progress.
