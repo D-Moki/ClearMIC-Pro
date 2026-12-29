@@ -36,7 +36,6 @@ WizardStyle=modern
 WizardImageFile=installer\wizard_sidebar.bmp
 WizardSmallImageFile=installer\wizard_small.bmp
 WizardImageStretch=yes
-WizardResizable=no
 DisableWelcomePage=no
 DisableDirPage=no
 DisableProgramGroupPage=no
@@ -46,9 +45,8 @@ UsePreviousAppDir=yes
 UsePreviousGroup=yes
 UsePreviousTasks=yes
 
-; Safe per-user install (no forced UAC) with optional all-users override
+; No external popup dialog before the wizard opens — install mode lives INSIDE the wizard!
 PrivilegesRequired=lowest
-PrivilegesRequiredOverridesAllowed=dialog
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 CloseApplications=force
@@ -75,6 +73,16 @@ english.FinishVbCable=Open VB-Cable Virtual Mic page (for Discord, Zoom & OBS)
 arabic.FinishVbCable=فتح صفحة المايك الوهمي VB-Cable (لـ Discord و Zoom و OBS)
 english.StatusClosing=Closing any running ClearMIC Pro instance...
 arabic.StatusClosing=جاري إغلاق أي نسخة قيد التشغيل من ClearMIC Pro...
+english.ModePageTitle=Select Install Mode
+arabic.ModePageTitle=اختيار نوع التثبيت
+english.ModePageSubtitle=Choose whether to install ClearMIC Pro for your account or for everyone on this PC.
+arabic.ModePageSubtitle=اختر ما إذا كنت تريد تثبيت ClearMIC Pro لحسابك فقط أم لجميع المستخدمين على الجهاز.
+english.ModePagePrompt=Who should be able to use ClearMIC Pro?
+arabic.ModePagePrompt=من يمكنه استخدام ClearMIC Pro؟
+english.ModeCurrentUser=Install for me only (recommended — no admin password required)
+arabic.ModeCurrentUser=التثبيت لحسابي فقط (موصى به — لا يتطلب صلاحيات مسؤول)
+english.ModeAllUsers=Install for all users on this computer (requires Administrator)
+arabic.ModeAllUsers=التثبيت لجميع المستخدمين على هذا الجهاز (يتطلب صلاحيات مسؤول)
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:DesktopIconDesc}"; GroupDescription: "{cm:GroupShortcuts}"; Flags: checkedonce
@@ -106,3 +114,88 @@ Filename: "https://vb-audio.com/Cable/"; Description: "{cm:FinishVbCable}"; Flag
 Type: filesandordirs; Name: "{app}\recordings"
 Type: files; Name: "{app}\clearmic_config.json"
 Type: files; Name: "{app}\clearmic_custom_presets.json"
+
+[Code]
+var
+  InstallModePage: TInputOptionWizardPage;
+  ElevatedAllUsers: Boolean;
+  RelaunchingElevated: Boolean;
+
+procedure InitializeWizard;
+begin
+  RelaunchingElevated := False;
+  ElevatedAllUsers := (ExpandConstant('{param:MODE|}') = 'ALLUSERS') and IsAdmin;
+
+  InstallModePage := CreateInputOptionPage(
+    wpLicense,
+    CustomMessage('ModePageTitle'),
+    CustomMessage('ModePageSubtitle'),
+    CustomMessage('ModePagePrompt'),
+    True,
+    False
+  );
+  InstallModePage.Add(CustomMessage('ModeCurrentUser'));
+  InstallModePage.Add(CustomMessage('ModeAllUsers'));
+
+  if ElevatedAllUsers then
+  begin
+    InstallModePage.SelectedValueIndex := 1;
+    WizardForm.DirEdit.Text := ExpandConstant('{commonpf}\ClearMIC Pro');
+  end
+  else
+  begin
+    InstallModePage.SelectedValueIndex := 0;
+  end;
+end;
+
+function ShouldSkipPage(PageID: Integer): Boolean;
+begin
+  Result := False;
+  if (PageID = InstallModePage.ID) and (ExpandConstant('{param:MODE|}') = 'ALLUSERS') then
+    Result := True;
+end;
+
+procedure CancelButtonClick(CurPageID: Integer; var Cancel, Confirm: Boolean);
+begin
+  if RelaunchingElevated then
+  begin
+    Cancel := True;
+    Confirm := False;
+  end;
+end;
+
+function NextButtonClick(CurPageID: Integer): Boolean;
+var
+  ErrCode: Integer;
+  Params: String;
+begin
+  Result := True;
+  if CurPageID = InstallModePage.ID then
+  begin
+    if InstallModePage.SelectedValueIndex = 1 then
+    begin
+      if not IsAdmin then
+      begin
+        Params := '/MODE=ALLUSERS /LANG=' + ActiveLanguage;
+        if ShellExec('runas', ExpandConstant('{srcexe}'), Params, '', SW_SHOW, ewNoWait, ErrCode) then
+        begin
+          RelaunchingElevated := True;
+          WizardForm.Close;
+          Result := False;
+        end
+        else
+        begin
+          Result := False;
+        end;
+      end
+      else
+      begin
+        WizardForm.DirEdit.Text := ExpandConstant('{commonpf}\ClearMIC Pro');
+      end;
+    end
+    else
+    begin
+      WizardForm.DirEdit.Text := ExpandConstant('{localappdata}\Programs\ClearMIC Pro');
+    end;
+  end;
+end;
