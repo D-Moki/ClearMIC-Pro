@@ -5,7 +5,7 @@
 # ClearMIC Pro
 
 **Real-Time AI Noise Removal & Studio Voice Enhancer for Windows**  
-*Built natively with **Rust + Tauri v2** • 48 kHz Full-Band • DirectML GPU Accelerated • Arabic (RTL) & English (LTR)*
+*Built natively with **Rust + Tauri v2** • 48 kHz Full-Band • DirectML GPU Accelerated • English (LTR) & Arabic (RTL) UI*
 
 [![Latest Release](https://img.shields.io/github/v/release/D-Moki/ClearMIC-Pro?color=10B981&style=flat-square&label=Release)](https://github.com/D-Moki/ClearMIC-Pro/releases/latest)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D4?style=flat-square&logo=windows)](https://github.com/D-Moki/ClearMIC-Pro/releases/latest)
@@ -15,10 +15,6 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-10B981?style=flat-square)](LICENSE)
 
 [**⬇️ Download Latest Installer (`ClearMIC_Pro_Setup.exe`)**](https://github.com/D-Moki/ClearMIC-Pro/releases/latest) • [**📋 Changelog**](CHANGELOG.md) • [**🐛 Issues**](https://github.com/D-Moki/ClearMIC-Pro/issues)
-
----
-
-**برنامج احترافي أصلي لإزالة الضوضاء والوش والخشولة من المايك في الوقت الحقيقي (48 kHz) بجودة استوديو، مبني بالكامل بـ Rust + Tauri v2 مع تسريع كارت الشاشة DirectML وواجهة ثنائية اللغة (عربي RTL / English LTR).**
 
 </div>
 
@@ -57,7 +53,7 @@
 - **6 Studio Presets + Custom Presets** — save, delete, **Export & Import (`.json`)**.
 - **System Tray + Hide-on-Close** — stays live during games & calls.
 - **Customizable Global Hotkeys** — native Win32 `RegisterHotKey` (`Ctrl+Shift+M` Mute, `Ctrl+Shift+N` ON/RAW by default — rebind live from the UI with zero restart!).
-- **Full Bilingual UI** — instant **`العربية (RTL)` / `English (LTR)`** switch including System Tray menu localization.
+- **Full Bilingual UI** — instant **English (LTR) / Arabic (RTL)** switcher including dynamic System Tray menu localization.
 - **60fps Dual Waveform & 64-bin Log FFT Spectrum Analyzer**.
 
 ---
