@@ -88,9 +88,10 @@ const I18N = {
     sec_eq_curve: "منحنى الصوت الحي (Studio EQ Curve)",
     btn_reset_preset: "إعادة ضبط البريسيت",
     lbl_lowcut: "قطع الهمهمة (Low Cut)",
-    lbl_warmth: "دفء وفخامة (165 Hz)",
-    lbl_demud: "تنظيف الكتمة (320 Hz)",
-    lbl_clarity: "وضوح الحروف (3.4 kHz)",
+    // \u200e (left-to-right mark) keeps "165 Hz" from turning into "Hz 165" inside Arabic text
+    lbl_warmth: "دفء وفخامة (\u200e165 Hz)",
+    lbl_demud: "تنظيف الكتمة (\u200e320 Hz)",
+    lbl_clarity: "وضوح الحروف (\u200e3.4 kHz)",
     lbl_air: "نعومة ولمعة (Air 10.5k)",
     lbl_ingain: "حساسية المايك (Input Gain)",
     sec_dynamics: "البوابة الذكية وحماية الصوت (Gate & Limiter)",
@@ -891,7 +892,7 @@ function setupEventListeners() {
         if (res && res.ok && res.settings) {
           state.settings = res.settings;
           syncControlsFromSettings();
-          showToast(`${t("calibrated_ok")}${res.room_floor_db.toFixed(1)} dB • Hum: ${res.detected_hum.toUpperCase()}`);
+          showToast(`${t("calibrated_ok")}\u200e${res.room_floor_db.toFixed(1)} dB • Hum: ${res.detected_hum.toUpperCase()}`);
         } else {
           showToast(res?.error || "Calibration failed", true);
         }
