@@ -77,7 +77,7 @@ flowchart LR
 
 ## 📦 Installation & Virtual Mic Setup
 
-1. Download **`ClearMIC_Pro_Setup.exe`** (~`24.4 MB`) from the **[Latest Release (v3.7.0)](https://github.com/D-Moki/ClearMIC-Pro/releases/latest)** and run it.
+1. Download **`ClearMIC_Pro_Setup.exe`** (~`24.4 MB`) from the **[Latest Release (v3.7.1)](https://github.com/D-Moki/ClearMIC-Pro/releases/latest)** and run it.
 2. *(Optional, to route clean mic audio into Discord, Zoom, OBS, or Windows)*:
    - Open the **Virtual Mic Setup** tab and click **Auto-Install VB-Cable** (or manually install **[VB-Cable](https://vb-audio.com/Cable/)**).
    - Inside **ClearMIC Pro**, pick your real microphone as **Input** and **`CABLE Input (VB-Audio Virtual Cable)`** as **Output** (auto-selected once detected).

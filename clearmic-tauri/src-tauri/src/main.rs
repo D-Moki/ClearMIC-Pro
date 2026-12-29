@@ -1226,7 +1226,36 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
+// Ask NVIDIA Optimus / AMD Switchable Graphics drivers to assign the discrete GPU (e.g. RTX 3050).
+#[cfg(target_os = "windows")]
+#[no_mangle]
+pub static NvOptimusEnablement: u32 = 0x0000_0001;
+
+#[cfg(target_os = "windows")]
+#[no_mangle]
+pub static AmdPowerXpressRequestHighPerformance: i32 = 1;
+
+fn configure_webview_gpu() {
+    #[cfg(target_os = "windows")]
+    {
+        const FLAG: &str = "--force_high_performance_gpu";
+        let current = std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").unwrap_or_default();
+        if !current.contains(FLAG) {
+            let next = if current.trim().is_empty() {
+                FLAG.to_string()
+            } else {
+                format!("{current} {FLAG}")
+            };
+            std::env::set_var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", next);
+        }
+    }
+}
+
 fn main() {
+    // Scoped strictly to ClearMIC Pro's WebView2 instance so it uses the discrete GPU (GPU 1)
+    // instead of saturating the integrated Intel Iris GPU, without altering global Windows settings.
+    configure_webview_gpu();
+
     let app = tauri::Builder::default()
         // Closing the window only hides it, so people start the app again to get it back. A second
         // copy would process the same microphone too, and the voice would come out twice.

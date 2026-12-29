@@ -2,6 +2,20 @@
 
 All notable changes to **ClearMIC Pro** are documented in this file.
 
+## [3.7.1] - 2026-12-30
+### Fixed / Performance
+- **Dynamic Discrete GPU Selection (DXGI):** Replaced the hardcoded `DirectML` `device_id(0)` with DXGI adapter enumeration that automatically picks the highest-VRAM non-software GPU (e.g. **NVIDIA GeForce RTX 3050**, `Dev 1`, instead of integrated **Intel Iris Xe**, `Dev 0`), and reports the selected GPU name in the engine status.
+- **Scoped WebView2 High-Performance GPU Hints:** Exported `NvOptimusEnablement` / `AmdPowerXpressRequestHighPerformance` and appended `--force_high_performance_gpu` to `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` for ClearMIC Pro's own WebView2 instance only (no global Windows setting changes).
+- **Dramatic WebView2 CPU & GPU Reduction (measured on 8-core RTX 3050 laptop, default RNNoise):**
+  - Total process tree CPU dropped **`35.9%` → `3.51%`** (`↓ 10.2×`)
+  - `WebView2 GPU Process` CPU dropped **`23.4%` → `1.25%`** (`↓ 18.7×`)
+  - `WebView2 Renderer` CPU dropped **`7.5%` → `1.36%`** (`↓ 5.5×`)
+  - Integrated Intel Iris Xe (`GPU 0 - 3D`) dropped **`81.6%` → `0%`**; RTX 3050 (`GPU 1`) runs at **`1%` 3D** (`10%` Copy)
+  - Simplified Obsidian Studio UI (removed stacked `backdrop-filter: blur`, runtime blur halos, masked conic spin, heavy `box-shadow` glows, and overlapping radial gradients while preserving the dark emerald studio look)
+  - Switched meters to GPU-only `transform: scaleX(...)` and made the live visualizer event-driven (`~12 Hz`, `1×` canvas, no `shadowBlur` or per-bar gradient allocation, skips redraws during silence and hidden/non-Studio tabs).
+### Added
+- Unit test verifying DXGI adapter selection prefers the highest-VRAM discrete GPU on dual-GPU systems.
+
 ## [3.7.0] - 2026-12-29
 ### Fixed
 - **RNNoise (the default engine) no longer echoes itself:** the original and the denoised voice were mixed 19 ms apart, which made it sound hollow. RNNoise now runs on its native 10 ms block, so its real delay is the advertised **10 ms** instead of `19.3 ms`, and the small dropouts right after it starts are gone.

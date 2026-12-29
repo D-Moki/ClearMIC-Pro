@@ -1,6 +1,6 @@
 [package]
 name = "clearmic-pro"
-version = "3.7.0"
+version = "3.7.1"
 description = "ClearMIC Pro — Native Rust + Tauri AI Noise Removal & Studio Voice Enhancer"
 authors = ["ClearMIC Pro"]
 edition = "2021"

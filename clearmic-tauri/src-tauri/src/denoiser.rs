@@ -47,11 +47,145 @@ fn find_resource(name: &str) -> Option<PathBuf> {
 }
 
 // =========================================================================
+// DXGI Hardware GPU Enumeration — Auto-Select Discrete GPU (e.g. RTX 3050)
+// =========================================================================
+#[derive(Clone, Debug)]
+struct GpuAdapterInfo {
+    index: i32,
+    name: String,
+    vendor_id: u32,
+    vram_mb: u64,
+}
+
+fn shorten_gpu_name(name: &str) -> String {
+    let cleaned = name
+        .replace("NVIDIA GeForce ", "")
+        .replace(" Laptop GPU", "")
+        .replace("AMD Radeon(TM) ", "Radeon ")
+        .replace("AMD Radeon ", "Radeon ")
+        .replace("Intel(R) ", "Intel ")
+        .replace(" Graphics", "");
+    cleaned.trim().to_string()
+}
+
+#[cfg(target_os = "windows")]
+fn enumerate_dxgi_adapters() -> Vec<GpuAdapterInfo> {
+    use std::ffi::c_void;
+
+    #[repr(C)]
+    struct Guid {
+        data1: u32,
+        data2: u16,
+        data3: u16,
+        data4: [u8; 8],
+    }
+
+    #[repr(C)]
+    struct DxgiAdapterDesc1 {
+        description: [u16; 128],
+        vendor_id: u32,
+        device_id: u32,
+        sub_sys_id: u32,
+        revision: u32,
+        dedicated_video_memory: usize,
+        dedicated_system_memory: usize,
+        shared_system_memory: usize,
+        adapter_luid: i64,
+        flags: u32,
+    }
+
+    #[link(name = "dxgi")]
+    extern "system" {
+        fn CreateDXGIFactory1(riid: *const Guid, factory: *mut *mut c_void) -> i32;
+    }
+
+    // IID_IDXGIFactory1 = {770aae78-f26f-4dba-a829-253c83d1b387}
+    const IID_IDXGIFACTORY1: Guid = Guid {
+        data1: 0x770a_ae78,
+        data2: 0xf26f,
+        data3: 0x4dba,
+        data4: [0xa8, 0x29, 0x25, 0x3c, 0x83, 0xd1, 0xb3, 0x87],
+    };
+    const DXGI_ADAPTER_FLAG_SOFTWARE: u32 = 0x2;
+
+    let mut out = Vec::new();
+    unsafe {
+        let mut factory: *mut c_void = std::ptr::null_mut();
+        if CreateDXGIFactory1(&IID_IDXGIFACTORY1, &mut factory) != 0 || factory.is_null() {
+            return out;
+        }
+        let f_vtbl = *(factory as *const *const *const c_void);
+        let enum_adapters1: extern "system" fn(*mut c_void, u32, *mut *mut c_void) -> i32 =
+            std::mem::transmute(*f_vtbl.add(12));
+        let f_release: extern "system" fn(*mut c_void) -> u32 =
+            std::mem::transmute(*f_vtbl.add(2));
+
+        for idx in 0u32..16 {
+            let mut adapter: *mut c_void = std::ptr::null_mut();
+            if enum_adapters1(factory, idx, &mut adapter) != 0 || adapter.is_null() {
+                break;
+            }
+            let a_vtbl = *(adapter as *const *const *const c_void);
+            let get_desc1: extern "system" fn(*mut c_void, *mut DxgiAdapterDesc1) -> i32 =
+                std::mem::transmute(*a_vtbl.add(10));
+            let a_release: extern "system" fn(*mut c_void) -> u32 =
+                std::mem::transmute(*a_vtbl.add(2));
+
+            let mut desc: DxgiAdapterDesc1 = std::mem::zeroed();
+            if get_desc1(adapter, &mut desc) == 0 && (desc.flags & DXGI_ADAPTER_FLAG_SOFTWARE) == 0
+            {
+                let end = desc
+                    .description
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(desc.description.len());
+                let name = String::from_utf16_lossy(&desc.description[..end]);
+                out.push(GpuAdapterInfo {
+                    index: idx as i32,
+                    name,
+                    vendor_id: desc.vendor_id,
+                    vram_mb: (desc.dedicated_video_memory as u64) / (1024 * 1024),
+                });
+            }
+            a_release(adapter);
+        }
+        f_release(factory);
+    }
+    out
+}
+
+#[cfg(not(target_os = "windows"))]
+fn enumerate_dxgi_adapters() -> Vec<GpuAdapterInfo> {
+    Vec::new()
+}
+
+fn pick_best_dml_adapter() -> GpuAdapterInfo {
+    let adapters = enumerate_dxgi_adapters();
+    adapters
+        .into_iter()
+        .max_by_key(|a| {
+            // Prefer dedicated discrete GPUs (NVIDIA 0x10DE / AMD 0x1002) and largest VRAM
+            let discrete_bonus = if a.vendor_id == 0x10DE || a.vendor_id == 0x1002 {
+                1u64
+            } else {
+                0u64
+            };
+            (a.vram_mb, discrete_bonus)
+        })
+        .unwrap_or(GpuAdapterInfo {
+            index: 0,
+            name: "Default GPU".into(),
+            vendor_id: 0,
+            vram_mb: 0,
+        })
+}
+
+// =========================================================================
 // DeepFilterNet3 ONNX Runtime Dynamic Loader (DirectML GPU + CPU Fallback)
 // =========================================================================
 static ORT_ENV: Mutex<Option<Result<Arc<Environment>, String>>> = Mutex::new(None);
 static DF_CPU_SESS: Mutex<Option<Result<Arc<Mutex<Session>>, String>>> = Mutex::new(None);
-static DF_GPU_SESS: Mutex<Option<Result<Arc<Mutex<Session>>, String>>> = Mutex::new(None);
+static DF_GPU_SESS: Mutex<Option<Result<(Arc<Mutex<Session>>, String), String>>> = Mutex::new(None);
 
 fn get_ort_env() -> Result<Arc<Environment>, String> {
     let mut guard = ORT_ENV.lock().map_err(|_| "env lock poisoned".to_string())?;
@@ -103,7 +237,11 @@ fn get_or_load_df_session(prefer_gpu: bool) -> Result<(Arc<Mutex<Session>>, bool
     if prefer_gpu {
         let mut g_guard = DF_GPU_SESS.lock().map_err(|_| "gpu lock poisoned".to_string())?;
         if g_guard.is_none() {
-            let load_gpu = (|| -> Result<Arc<Mutex<Session>>, String> {
+            let load_gpu = (|| -> Result<(Arc<Mutex<Session>>, String), String> {
+                let gpu = pick_best_dml_adapter();
+                let short_name = shorten_gpu_name(&gpu.name);
+                let label = format!("GPU DirectML • {short_name} (Dev {})", gpu.index);
+
                 let session = Session::builder(&env)
                     .map_err(|e| format!("ORT GPU builder failed: {e}"))?
                     .with_parallel_execution(false)
@@ -114,40 +252,43 @@ fn get_or_load_df_session(prefer_gpu: bool) -> Result<(Arc<Mutex<Session>>, bool
                     .map_err(|e| format!("ORT opt failed: {e}"))?
                     .with_config_entry("session.intra_op.allow_spinning", "0")
                     .map_err(|e| format!("ORT spin cfg failed: {e}"))?
-                    .with_execution_providers([DirectML::default().with_device_id(0).build()])
-                    .map_err(|e| format!("DirectML EP failed: {e}"))?
+                    .with_execution_providers([DirectML::default().with_device_id(gpu.index).build()])
+                    .map_err(|e| format!("DirectML EP failed ({short_name}): {e}"))?
                     .commit_from_file(&model_path)
-                    .map_err(|e| format!("ONNX GPU load failed: {e}"))?;
+                    .map_err(|e| format!("ONNX GPU load failed ({short_name}): {e}"))?;
 
                 let arc_sess = Arc::new(Mutex::new(session));
                 {
                     let mut probe = DeepFilterStream::new(Arc::clone(&arc_sess));
                     let dummy = [0.0_f32; DF_FRAME];
+                    // 2 warm-up frames so DirectML finishes DX12 shader compilation before timing
+                    let _ = probe.run_frame(&dummy);
                     let _ = probe.run_frame(&dummy);
                     let t0 = std::time::Instant::now();
-                    for _ in 0..4 {
+                    for _ in 0..6 {
                         let _ = probe.run_frame(&dummy);
                     }
-                    let avg_ms = t0.elapsed().as_secs_f32() * 1000.0 / 4.0;
-                    if avg_ms > 8.0 {
+                    let avg_ms = t0.elapsed().as_secs_f32() * 1000.0 / 6.0;
+                    if avg_ms > 8.5 {
                         return Err(format!(
-                            "DirectML too slow for live 10.7ms frames ({avg_ms:.1} ms/frame) — using CPU"
+                            "{short_name} (Dev {}) {avg_ms:.1} ms/frame > 8.5 ms budget",
+                            gpu.index
                         ));
                     }
                 }
-                Ok(arc_sess)
+                Ok((arc_sess, label))
             })();
             *g_guard = Some(load_gpu);
         }
-        if let Some(Ok(ref sess)) = *g_guard {
-            return Ok((Arc::clone(sess), true, "GPU DirectML".to_string()));
+        if let Some(Ok((ref sess, ref label))) = *g_guard {
+            return Ok((Arc::clone(sess), true, label.clone()));
         }
         let gpu_err = g_guard
             .as_ref()
             .and_then(|r| r.as_ref().err())
             .cloned()
             .unwrap_or_else(|| "unavailable".into());
-        let short_err: String = gpu_err.chars().take(60).collect();
+        let short_err: String = gpu_err.chars().take(68).collect();
 
         let mut c_guard = DF_CPU_SESS.lock().map_err(|_| "cpu lock poisoned".to_string())?;
         if c_guard.is_none() {
@@ -740,6 +881,16 @@ mod tests {
         let (dry, delay) = run("rnnoise", &x, 0.0);
         let whole = dry.len() / RN_FRAME * RN_FRAME;
         assert_eq!(dry[delay..whole], x[..whole - delay]);
+    }
+
+    #[test]
+    fn dxgi_prefers_discrete_gpu_over_integrated() {
+        let best = pick_best_dml_adapter();
+        let all = enumerate_dxgi_adapters();
+        if all.len() >= 2 {
+            let max_vram = all.iter().map(|a| a.vram_mb).max().unwrap_or(0);
+            assert_eq!(best.vram_mb, max_vram, "expected highest-VRAM GPU, got {best:?} from {all:?}");
+        }
     }
 
     #[test]

@@ -60,39 +60,22 @@ html[dir="ltr"] body {
   font-family: var(--font-en);
 }
 
-/* Ambient glowing background */
+/* Ambient background — clean, flat studio dark tone (zero overlapping radial gradients) */
 .ambient-bg {
   position: fixed;
   inset: 0;
   pointer-events: none;
   z-index: 0;
-  overflow: hidden;
-  background:
-    radial-gradient(ellipse 60% 45% at 18% 8%, rgba(16, 185, 129, 0.12), transparent 65%),
-    radial-gradient(ellipse 50% 40% at 85% 15%, rgba(6, 182, 212, 0.10), transparent 65%),
-    radial-gradient(ellipse 55% 45% at 50% 95%, rgba(139, 92, 246, 0.08), transparent 65%),
-    linear-gradient(180deg, #070a12 0%, #05070c 100%);
-  transition: opacity 0.5s ease;
+  background: linear-gradient(180deg, #090e18 0%, #060910 100%);
 }
 
 .ambient-bg.bypassed {
-  background:
-    radial-gradient(ellipse 60% 45% at 18% 8%, rgba(244, 63, 94, 0.09), transparent 65%),
-    radial-gradient(ellipse 50% 40% at 85% 15%, rgba(245, 158, 11, 0.07), transparent 65%),
-    linear-gradient(180deg, #08090e 0%, #05060a 100%);
+  background: linear-gradient(180deg, #0d090d 0%, #060609 100%);
 }
 
-/* Subtle grid texture */
+/* Grid overlay disabled to avoid full-screen masked layer cost */
 .ambient-grid {
-  position: fixed;
-  inset: 0;
-  pointer-events: none;
-  z-index: 0;
-  background-image:
-    linear-gradient(rgba(255, 255, 255, 0.018) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(255, 255, 255, 0.018) 1px, transparent 1px);
-  background-size: 38px 38px;
-  mask-image: radial-gradient(ellipse 80% 80% at 50% 35%, #000 30%, transparent 100%);
+  display: none;
 }
 
 /* App Shell */
@@ -106,7 +89,7 @@ html[dir="ltr"] body {
   border: 1px solid rgba(255, 255, 255, 0.07);
 }
 
-/* Titlebar */
+/* Titlebar — clean flat obsidian surface */
 .titlebar {
   height: 48px;
   flex-shrink: 0;
@@ -114,8 +97,7 @@ html[dir="ltr"] body {
   align-items: center;
   justify-content: space-between;
   padding: 0 14px 0 12px;
-  background: rgba(7, 10, 18, 0.72);
-  backdrop-filter: blur(20px);
+  background: #0a0f1a;
   border-bottom: 1px solid var(--border);
   -webkit-app-region: drag;
 }
@@ -129,12 +111,11 @@ html[dir="ltr"] body {
 .brand-mark {
   width: 28px;
   height: 28px;
-  border-radius: 9px;
+  border-radius: 8px;
   display: flex;
   align-items: center;
   justify-content: center;
   background: linear-gradient(135deg, #10b981 0%, #06b6d4 100%);
-  box-shadow: 0 0 18px rgba(16, 185, 129, 0.4);
   color: #04130d;
 }
 
@@ -153,9 +134,7 @@ html[dir="ltr"] body {
   font-size: 14.5px;
   font-weight: 700;
   letter-spacing: -0.02em;
-  background: linear-gradient(90deg, #f8fafc 0%, #a7f3d0 100%);
-  -webkit-background-clip: text;
-  -webkit-text-fill-color: transparent;
+  color: #f1f5f9;
 }
 
 .brand-pro {
@@ -194,8 +173,6 @@ html[dir="ltr"] body {
   height: 7px;
   border-radius: 50%;
   background: var(--emerald-bright);
-  box-shadow: 0 0 10px var(--emerald-bright);
-  animation: pulseDot 1.8s infinite ease-in-out;
 }
 
 .live-pill.off {
@@ -206,8 +183,6 @@ html[dir="ltr"] body {
 
 .live-pill.off .dot {
   background: var(--rose);
-  box-shadow: 0 0 8px var(--rose);
-  animation: none;
 }
 
 .engine-badge {
@@ -322,7 +297,7 @@ html[dir="ltr"] body {
   overflow: hidden;
 }
 
-/* Sidebar */
+/* Sidebar — flat minimal studio surface */
 .sidebar {
   width: 196px;
   flex-shrink: 0;
@@ -330,8 +305,7 @@ html[dir="ltr"] body {
   flex-direction: column;
   padding: 14px 10px;
   gap: 5px;
-  background: rgba(7, 11, 20, 0.56);
-  backdrop-filter: blur(18px);
+  background: #090d17;
   border-inline-end: 1px solid var(--border);
 }
 
@@ -367,10 +341,9 @@ html[dir="ltr"] body {
 }
 
 .nav-item.active {
-  background: linear-gradient(135deg, rgba(16, 185, 129, 0.16), rgba(6, 182, 212, 0.08));
+  background: rgba(16, 185, 129, 0.13);
   border-color: rgba(16, 185, 129, 0.3);
   color: #ecfdf5;
-  box-shadow: 0 4px 20px rgba(16, 185, 129, 0.08);
 }
 
 .nav-item.active svg {
@@ -484,14 +457,12 @@ html[dir="ltr"] body {
   to { opacity: 1; transform: translateY(0); }
 }
 
-/* Cards */
+/* Cards — clean minimal obsidian panels (no heavy shadows or blur) */
 .card {
-  background: var(--bg-surface);
-  backdrop-filter: blur(18px);
+  background: #0f1624;
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   padding: 16px;
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.22);
 }
 
 .card-header {
@@ -574,7 +545,6 @@ html[dir="ltr"] body {
 
 .legend-dot.clean {
   background: var(--emerald-bright);
-  box-shadow: 0 0 8px var(--emerald-bright);
 }
 
 .viz-mode-pills {
@@ -610,8 +580,8 @@ html[dir="ltr"] body {
   height: 146px;
   border-radius: 12px;
   overflow: hidden;
-  background: radial-gradient(ellipse at 50% 50%, rgba(16, 185, 129, 0.045), rgba(3, 6, 12, 0.75));
-  border: 1px solid rgba(255, 255, 255, 0.04);
+  background: #070b13;
+  border: 1px solid rgba(255, 255, 255, 0.05);
 }
 
 .canvas-wrap canvas {
@@ -658,9 +628,16 @@ html[dir="ltr"] body {
 
 .meter-fill {
   height: 100%;
-  width: 0%;
+  width: 100%;
   border-radius: 99px;
-  transition: width 0.055s linear;
+  transform-origin: left center;
+  transform: scaleX(0);
+  will-change: transform;
+  transition: transform 0.08s linear;
+}
+
+html[dir="rtl"] .meter-fill {
+  transform-origin: right center;
 }
 
 .meter-fill.in {
@@ -669,7 +646,6 @@ html[dir="ltr"] body {
 
 .meter-fill.out {
   background: linear-gradient(90deg, #10b981, #06b6d4, #34d399);
-  box-shadow: 0 0 10px rgba(16, 185, 129, 0.45);
 }
 
 .nr-chip {
@@ -717,23 +693,17 @@ html[dir="ltr"] body {
 
 .power-ring {
   position: absolute;
-  inset: -4px;
+  inset: 0;
   border-radius: 50%;
-  background: conic-gradient(from 0deg, var(--emerald), var(--cyan), var(--violet), var(--emerald));
+  border: 2px solid rgba(16, 185, 129, 0.38);
   opacity: 0.45;
-  filter: blur(8px);
-  animation: spinSlow 6s linear infinite;
-  transition: opacity 0.3s ease, transform 0.1s ease;
+  pointer-events: none;
+  transition: opacity 0.2s ease;
 }
 
 .power-card.off .power-ring {
-  background: conic-gradient(from 0deg, #f43f5e, #fb923c, #f43f5e);
-  opacity: 0.16;
-  animation: none;
-}
-
-@keyframes spinSlow {
-  to { transform: rotate(360deg); }
+  border-color: rgba(244, 63, 94, 0.35);
+  opacity: 0.3;
 }
 
 .power-btn {
@@ -743,7 +713,7 @@ html[dir="ltr"] body {
   height: 98px;
   border-radius: 50%;
   border: 2px solid rgba(52, 211, 153, 0.55);
-  background: radial-gradient(circle at 35% 28%, #163b33 0%, #091815 65%, #050a0c 100%);
+  background: #0b221c;
   color: #a7f3d0;
   cursor: pointer;
   display: flex;
@@ -751,17 +721,12 @@ html[dir="ltr"] body {
   align-items: center;
   justify-content: center;
   gap: 4px;
-  box-shadow:
-    inset 0 2px 14px rgba(52, 211, 153, 0.25),
-    0 0 30px rgba(16, 185, 129, 0.25);
-  transition: all 0.22s cubic-bezier(0.2, 0.8, 0.2, 1);
+  transition: background-color 0.16s ease, border-color 0.16s ease;
 }
 
 .power-btn:hover {
-  transform: scale(1.045);
-  box-shadow:
-    inset 0 2px 18px rgba(52, 211, 153, 0.4),
-    0 0 42px rgba(16, 185, 129, 0.4);
+  background: #0f2f27;
+  border-color: rgba(52, 211, 153, 0.85);
 }
 
 .power-btn:active {
@@ -780,10 +745,9 @@ html[dir="ltr"] body {
 }
 
 .power-card.off .power-btn {
-  border-color: rgba(244, 63, 94, 0.42);
-  background: radial-gradient(circle at 35% 28%, #2e151d 0%, #12090c 70%, #090608 100%);
+  border-color: rgba(244, 63, 94, 0.48);
+  background: #231118;
   color: #fda4af;
-  box-shadow: inset 0 2px 10px rgba(244, 63, 94, 0.16), 0 0 18px rgba(244, 63, 94, 0.12);
 }
 
 .power-status {
@@ -905,10 +869,9 @@ html[dir="ltr"] body {
 }
 
 .icon-btn.active {
-  background: rgba(6, 182, 212, 0.16);
+  background: rgba(6, 182, 212, 0.15);
   border-color: rgba(6, 182, 212, 0.45);
   color: #67e8f9;
-  box-shadow: 0 0 16px rgba(6, 182, 212, 0.18);
 }
 
 .icon-btn svg {
@@ -921,7 +884,7 @@ html[dir="ltr"] body {
   height: 38px;
   padding: 0 18px;
   border: none;
-  border-radius: 11px;
+  border-radius: 10px;
   background: linear-gradient(135deg, #10b981 0%, #06b6d4 100%);
   color: #03150e;
   font-family: inherit;
@@ -932,14 +895,11 @@ html[dir="ltr"] body {
   align-items: center;
   justify-content: center;
   gap: 8px;
-  box-shadow: 0 6px 20px rgba(16, 185, 129, 0.28);
-  transition: all 0.2s ease;
+  transition: opacity 0.15s ease;
 }
 
 .btn-primary:hover {
-  filter: brightness(1.08);
-  transform: translateY(-1px);
-  box-shadow: 0 8px 24px rgba(16, 185, 129, 0.36);
+  opacity: 0.92;
 }
 
 .btn-primary:disabled {
@@ -1047,19 +1007,16 @@ input[type="range"].studio-slider {
 input[type="range"].studio-slider::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
-  width: 16px;
-  height: 16px;
+  width: 15px;
+  height: 15px;
   border-radius: 50%;
   background: #f8fafc;
-  border: 2.5px solid var(--emerald);
-  box-shadow: 0 0 12px rgba(16, 185, 129, 0.55);
+  border: 2px solid var(--emerald);
   cursor: pointer;
-  transition: transform 0.14s ease, box-shadow 0.14s ease;
 }
 
 input[type="range"].studio-slider::-webkit-slider-thumb:hover {
-  transform: scale(1.18);
-  box-shadow: 0 0 16px rgba(52, 211, 153, 0.8);
+  background: #d1fae5;
 }
 
 /* Segmented Control */
@@ -1174,9 +1131,8 @@ input[type="range"].studio-slider::-webkit-slider-thumb:hover {
 }
 
 .preset-card.active {
-  background: linear-gradient(135deg, rgba(16, 185, 129, 0.14), rgba(6, 182, 212, 0.05));
+  background: rgba(16, 185, 129, 0.12);
   border-color: var(--preset-color, var(--emerald));
-  box-shadow: 0 0 22px rgba(16, 185, 129, 0.12);
 }
 
 .preset-top {
@@ -1271,9 +1227,9 @@ input[type="range"].studio-slider::-webkit-slider-thumb:hover {
 .eq-canvas-wrap {
   width: 100%;
   height: 170px;
-  border-radius: 13px;
+  border-radius: 12px;
   overflow: hidden;
-  background: radial-gradient(ellipse at 50% 50%, rgba(6, 182, 212, 0.05), rgba(3, 6, 12, 0.8));
+  background: #070b13;
   border: 1px solid rgba(255, 255, 255, 0.05);
 }
 
@@ -1516,10 +1472,9 @@ input[type="range"].studio-slider::-webkit-slider-thumb:hover {
 }
 
 .mute-btn.muted {
-  background: rgba(244, 63, 94, 0.2);
-  border-color: rgba(244, 63, 94, 0.6);
+  background: rgba(244, 63, 94, 0.18);
+  border-color: rgba(244, 63, 94, 0.55);
   color: #fecdd3;
-  box-shadow: 0 0 18px rgba(244, 63, 94, 0.28);
 }
 
 /* Custom Preset Input & Delete */
@@ -1571,10 +1526,10 @@ input[type="range"].studio-slider::-webkit-slider-thumb:hover {
   position: relative;
   width: 100%;
   height: 98px;
-  border-radius: 13px;
+  border-radius: 12px;
   overflow: hidden;
-  background: radial-gradient(ellipse at 50% 50%, rgba(16, 185, 129, 0.05), rgba(3, 6, 12, 0.85));
-  border: 1px solid rgba(255, 255, 255, 0.07);
+  background: #070b13;
+  border: 1px solid rgba(255, 255, 255, 0.06);
   cursor: pointer;
 }
 

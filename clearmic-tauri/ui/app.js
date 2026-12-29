@@ -309,6 +309,8 @@ const state = {
   abWaveClean: [],
   abPlayTimer: null,
   lastDevErr: "",
+  lastRingKey: "",
+  vizWasSilent: false,
   smoothSpecRaw: new Float32Array(64),
   smoothSpecOut: new Float32Array(64),
   waveRaw: new Float32Array(128),
@@ -659,6 +661,10 @@ function setupEventListeners() {
       btn.classList.add("active");
       const view = $(`view-${btn.dataset.tab}`);
       if (view) view.classList.add("active");
+      if (btn.dataset.tab === "studio") {
+        state.vizWasSilent = false;
+        setTimeout(drawMainVisualizer, 20);
+      }
       if (btn.dataset.tab === "eq") setTimeout(drawEQCurve, 30);
       if (btn.dataset.tab === "ab") setTimeout(drawABWaveform, 30);
     });
@@ -674,6 +680,8 @@ function setupEventListeners() {
       document.querySelectorAll(".viz-mode-btn").forEach((b) => b.classList.remove("active"));
       btn.classList.add("active");
       state.vizMode = btn.dataset.viz;
+      state.vizWasSilent = false;
+      drawMainVisualizer();
     });
   });
 
@@ -1332,98 +1340,98 @@ function drawEQCurve() {
   }
 }
 
-/* ==================== 60fps Live Visualizer ==================== */
+/* ==================== Ultra-Light Event-Driven Visualizer ==================== */
 function dbToPct(db) {
   return Math.max(0, Math.min(100, ((db + 68) / 68) * 100));
 }
 
 function drawMainVisualizer() {
-  if (document.hidden) {
-    setTimeout(() => requestAnimationFrame(drawMainVisualizer), 250);
-    return;
-  }
+  const studioView = $("view-studio");
+  if (document.hidden || !studioView || !studioView.classList.contains("active")) return;
+
   const canvas = $("mainVisualizer");
-  if (canvas) {
-    const dpr = window.devicePixelRatio || 1;
-    const rect = canvas.getBoundingClientRect();
-    if (rect.width > 0 && rect.height > 0) {
-      const targetW = Math.round(rect.width * dpr);
-      const targetH = Math.round(rect.height * dpr);
-      if (canvas.width !== targetW || canvas.height !== targetH) {
-        canvas.width = targetW;
-        canvas.height = targetH;
+  if (!canvas) return;
+  const rect = canvas.getBoundingClientRect();
+  if (rect.width === 0 || rect.height === 0) return;
+
+  // Detect silence: avoid repainting the canvas when nothing is moving (saves GPU & PCIe copy!)
+  let peak = 0;
+  for (let i = 0; i < state.smoothSpecOut.length; i++) {
+    if (state.smoothSpecOut[i] > peak) peak = state.smoothSpecOut[i];
+    if (state.smoothSpecRaw[i] > peak) peak = state.smoothSpecRaw[i];
+  }
+  const isSilent = peak < 0.012;
+  if (isSilent && state.vizWasSilent) return;
+  state.vizWasSilent = isSilent;
+
+  // Integer 1× pixels cut fill & cross-GPU copy bandwidth significantly while staying crisp
+  const targetW = Math.round(rect.width);
+  const targetH = Math.round(rect.height);
+  if (canvas.width !== targetW || canvas.height !== targetH) {
+    canvas.width = targetW;
+    canvas.height = targetH;
+  }
+  const ctx = canvas.getContext("2d", { alpha: true });
+  const W = targetW;
+  const H = targetH;
+  const midY = H * 0.5;
+  ctx.clearRect(0, 0, W, H);
+
+  // Subtle center axis
+  ctx.fillStyle = "rgba(255,255,255,0.07)";
+  ctx.fillRect(0, Math.round(midY), W, 1);
+
+  if (isSilent) return;
+
+  // Spectrum bars (flat crisp colors — zero gradient allocation or GPU blur)
+  if (state.vizMode === "both" || state.vizMode === "spectrum") {
+    const bins = state.smoothSpecOut.length;
+    const barW = W / bins;
+    const barFillW = Math.max(1.5, barW - 2.5);
+
+    ctx.fillStyle = "rgba(245, 158, 11, 0.24)";
+    for (let i = 0; i < bins; i++) {
+      const rawV = state.smoothSpecRaw[i];
+      if (rawV > 0.012) {
+        const rh = rawV * H * 0.85;
+        ctx.fillRect(i * barW + 1, H - rh, barFillW, rh);
       }
-      const ctx = canvas.getContext("2d");
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-
-      const W = rect.width;
-      const H = rect.height;
-      const midY = H * 0.5;
-      ctx.clearRect(0, 0, W, H);
-
-      // Subtle center axis
-      ctx.strokeStyle = "rgba(255,255,255,0.06)";
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(0, midY);
-      ctx.lineTo(W, midY);
-      ctx.stroke();
-
-      // Spectrum Bars
-      if (state.vizMode === "both" || state.vizMode === "spectrum") {
-        const bins = state.smoothSpecOut.length;
-        const barW = W / bins;
-        for (let i = 0; i < bins; i++) {
-          const rawV = state.smoothSpecRaw[i];
-          const outV = state.smoothSpecOut[i];
-          const x = i * barW;
-
-          if (rawV > 0.01) {
-            const rh = rawV * H * 0.85;
-            ctx.fillStyle = "rgba(245, 158, 11, 0.22)";
-            ctx.fillRect(x + 1, H - rh, Math.max(1.5, barW - 2.5), rh);
-          }
-          if (outV > 0.01) {
-            const oh = outV * H * 0.85;
-            const g = ctx.createLinearGradient(0, H - oh, 0, H);
-            g.addColorStop(0, state.settings.enabled ? "rgba(52, 211, 153, 0.58)" : "rgba(244, 63, 94, 0.48)");
-            g.addColorStop(1, "rgba(6, 182, 212, 0.14)");
-            ctx.fillStyle = g;
-            ctx.fillRect(x + 1, H - oh, Math.max(1.5, barW - 2.5), oh);
-          }
-        }
-      }
-
-      // Waveform traces
-      if (state.vizMode === "both" || state.vizMode === "wave") {
-        const drawWave = (arr, color, lw, glow) => {
-          const len = arr.length;
-          ctx.beginPath();
-          for (let i = 0; i < len; i++) {
-            const x = (i / (len - 1)) * W;
-            const y = midY - Math.max(-0.95, Math.min(0.95, arr[i] * 2.1)) * (H * 0.42);
-            if (i === 0) ctx.moveTo(x, y);
-            else ctx.lineTo(x, y);
-          }
-          ctx.strokeStyle = color;
-          ctx.lineWidth = lw;
-          if (glow) {
-            ctx.shadowColor = color;
-            ctx.shadowBlur = glow;
-          } else {
-            ctx.shadowBlur = 0;
-          }
-          ctx.stroke();
-          ctx.shadowBlur = 0;
-        };
-
-        drawWave(state.waveRaw, "rgba(245, 158, 11, 0.48)", 1.35, 0);
-        const cleanColor = state.settings.enabled ? "#34d399" : "#fb7185";
-        drawWave(state.waveOut, cleanColor, 2.2, 10);
+    }
+    ctx.fillStyle = state.settings.enabled
+      ? "rgba(16, 185, 129, 0.50)"
+      : "rgba(244, 63, 94, 0.45)";
+    for (let i = 0; i < bins; i++) {
+      const outV = state.smoothSpecOut[i];
+      if (outV > 0.012) {
+        const oh = outV * H * 0.85;
+        ctx.fillRect(i * barW + 1, H - oh, barFillW, oh);
       }
     }
   }
-  requestAnimationFrame(drawMainVisualizer);
+
+  // Waveform traces (single crisp line — zero shadowBlur or double-stroke pass)
+  if (state.vizMode === "both" || state.vizMode === "wave") {
+    const tracePath = (arr) => {
+      const len = arr.length;
+      ctx.beginPath();
+      for (let i = 0; i < len; i++) {
+        const x = (i / (len - 1)) * W;
+        const y = midY - Math.max(-0.95, Math.min(0.95, arr[i] * 2.1)) * (H * 0.42);
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+    };
+
+    tracePath(state.waveRaw);
+    ctx.strokeStyle = "rgba(245, 158, 11, 0.48)";
+    ctx.lineWidth = 1.25;
+    ctx.stroke();
+
+    tracePath(state.waveOut);
+    ctx.strokeStyle = state.settings.enabled ? "#34d399" : "#fb7185";
+    ctx.lineWidth = 1.85;
+    ctx.stroke();
+  }
 }
 
 /* ==================== Backend Telemetry Polling ==================== */
@@ -1446,8 +1454,8 @@ async function pollTelemetry() {
 
       $("inDbText").textContent = `${inDb.toFixed(0)} dB`;
       $("outDbText").textContent = `${outDb.toFixed(0)} dB`;
-      $("inMeterFill").style.width = `${dbToPct(inDb)}%`;
-      $("outMeterFill").style.width = `${dbToPct(outDb)}%`;
+      $("inMeterFill").style.transform = `scaleX(${(dbToPct(inDb) / 100).toFixed(3)})`;
+      $("outMeterFill").style.transform = `scaleX(${(dbToPct(outDb) / 100).toFixed(3)})`;
       $("nrDbText").textContent = `${nrDb.toFixed(1)} dB`;
 
       $("statLatency").textContent = `${(m.latency_ms ?? 0).toFixed(0)} ms`;
@@ -1478,11 +1486,15 @@ async function pollTelemetry() {
         pa.classList.toggle("active", Math.abs(aGain) > 1);
       }
 
-      // Reactive Power Ring pulse
+      // Reactive Power Ring pulse (quantized opacity — avoids conflicting with spinSlow transform)
       const energy = Math.max(0, Math.min(1, (outDb + 55) / 45));
       if (state.settings.enabled) {
-        $("powerRing").style.opacity = String(0.32 + energy * 0.62);
-        $("powerRing").style.transform = `scale(${1 + energy * 0.14})`;
+        const q = Math.round(energy * 20) / 20;
+        const ringKey = `${q}`;
+        if (ringKey !== state.lastRingKey) {
+          state.lastRingKey = ringKey;
+          $("powerRing").style.opacity = String(0.32 + q * 0.58);
+        }
       }
 
       if (m.wave_raw && m.wave_raw.length) {
@@ -1526,18 +1538,29 @@ async function pollTelemetry() {
       } else if (!m.device_error) {
         state.lastDevErr = "";
       }
+      drawMainVisualizer();
     }
   } catch (err) {
     // ignore transient bridge error during shutdown
   }
-  setTimeout(pollTelemetry, 55);
+  setTimeout(pollTelemetry, 85);
 }
 
 /* ==================== Bootstrap ==================== */
 async function initApp() {
+  document.addEventListener("visibilitychange", () => {
+    document.body.classList.toggle("tab-hidden", document.hidden);
+    if (!document.hidden) {
+      state.vizWasSilent = false;
+      drawMainVisualizer();
+    }
+  });
   setupEventListeners();
-  requestAnimationFrame(drawMainVisualizer);
-  window.addEventListener("resize", drawEQCurve);
+  window.addEventListener("resize", () => {
+    state.vizWasSilent = false;
+    drawMainVisualizer();
+    drawEQCurve();
+  });
 
   if (!api()) {
     // Preview fallback when opened without pywebview
