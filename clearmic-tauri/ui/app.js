@@ -124,8 +124,12 @@ const I18N = {
     vb_banner_missing_d: "ثبّت تعريف VB-Cable المجاني مرة واحدة فقط — بعدها اختار CABLE Output كمايك في أي برنامج!",
     vb_banner_ok_t: "ممتاز! VB-Cable متثبت وجاهز للاستخدام ✓",
     vb_banner_ok_d: "اختر CABLE Input في خرج الصوت هنا، واختار CABLE Output كمايك في ديسكورد أو زووم أو OBS.",
-    vb_download_btn: "تحميل VB-Cable الرسمي",
+    vb_install_btn: "⚡ تثبيت VB-Cable تلقائياً",
+    vb_download_btn: "الموقع الرسمي",
     vb_rescan_btn: "إعادة الفحص",
+    vb_downloading: "⏳ جاري تحميل التعريف الرسمي (VBCABLE_Driver_Pack46.zip — 1.3 MB)...",
+    vb_extracting: "📦 جاري فك الضغط وفتح برنامج التثبيت بصلاحيات المسؤول (Admin)...",
+    vb_launched: "✅ تم فتح مثبت VB-Cable! اضغط Install Driver ثم اضغط «إعادة الفحص» (أو أعد تشغيل الجهاز لو طُلب).",
     setup_steps_title: "خطوات التوصيل في 3 ثواني",
     step1_t: "ثبّت VB-Cable (مرة واحدة فقط)",
     step1_d: "فك ضغط الملف واضغط كليك يمين على VBCABLE_Setup_x64.exe → Run as administrator → وبعدها اضغط \"إعادة الفحص\".",
@@ -261,8 +265,12 @@ const I18N = {
     vb_banner_missing_d: "Install the free VB-Cable driver once, then pick CABLE Output as your mic anywhere!",
     vb_banner_ok_t: "Awesome! VB-Cable is installed & ready ✓",
     vb_banner_ok_d: "Set output here to CABLE Input, and pick CABLE Output as your mic in Discord, Zoom, or OBS.",
-    vb_download_btn: "Download Official VB-Cable",
+    vb_install_btn: "⚡ Auto-Install VB-Cable",
+    vb_download_btn: "Official Site",
     vb_rescan_btn: "Re-scan Devices",
+    vb_downloading: "⏳ Downloading official VBCABLE_Driver_Pack46.zip (1.3 MB)...",
+    vb_extracting: "📦 Extracting & launching installer as Administrator...",
+    vb_launched: "✅ VB-Cable installer opened! Click 'Install Driver', then click Re-scan Devices (or reboot if prompted).",
     setup_steps_title: "3-Second Routing Setup",
     step1_t: "Install VB-Cable (one time)",
     step1_d: "Extract the zip, right-click VBCABLE_Setup_x64.exe → Run as administrator → click Re-scan Devices.",
@@ -340,6 +348,8 @@ const _tauriApi = {
   cleaner_status: () => _invoke("cleaner_status"),
   open_recordings_folder: () => _invoke("open_recordings_folder"),
   open_vb_cable_download: () => _invoke("open_vb_cable_download"),
+  install_vb_cable: () => _invoke("install_vb_cable"),
+  vb_install_status: () => _invoke("vb_install_status"),
   auto_calibrate_room: () => _invoke("auto_calibrate_room"),
   minimize_window: () => _invoke("minimize_window"),
   toggle_maximize: () => _invoke("toggle_maximize"),
@@ -523,6 +533,7 @@ function updateVbCableUI() {
   $("setupBannerTitle").textContent = ok ? t("vb_banner_ok_t") : t("vb_banner_missing_t");
   $("setupBannerDesc").textContent = ok ? t("vb_banner_ok_d") : t("vb_banner_missing_d");
   $("downloadVbBtn").style.display = ok ? "none" : "inline-flex";
+  if ($("installVbBtn")) $("installVbBtn").style.display = ok ? "none" : "inline-flex";
 }
 
 function populateDeviceSelects() {
@@ -925,6 +936,41 @@ function setupEventListeners() {
   $("openRecordingsBtn").addEventListener("click", () => api() && api().open_recordings_folder());
 
   // Setup
+  if ($("installVbBtn")) {
+    $("installVbBtn").addEventListener("click", async () => {
+      if (!api()) return;
+      const btn = $("installVbBtn");
+      const bar = $("vbInstallBar");
+      btn.disabled = true;
+      bar.style.display = "block";
+      bar.textContent = t("vb_downloading");
+      const start = await api().install_vb_cable();
+      if (!start || !start.ok) {
+        btn.disabled = false;
+        bar.textContent = start?.error || "Error";
+        return;
+      }
+      const timer = setInterval(async () => {
+        const st = await api().vb_install_status();
+        if (!st) return;
+        if (st.state === "downloading") {
+          bar.textContent = t("vb_downloading");
+        } else if (st.state === "extracting") {
+          bar.textContent = t("vb_extracting");
+        } else if (st.state === "done") {
+          clearInterval(timer);
+          btn.disabled = false;
+          bar.textContent = t("vb_launched");
+          showToast(t("vb_launched"));
+        } else if (st.state === "error") {
+          clearInterval(timer);
+          btn.disabled = false;
+          bar.textContent = `⚠️ ${st.message}`;
+          showToast(st.message, true);
+        }
+      }, 250);
+    });
+  }
   $("downloadVbBtn").addEventListener("click", () => {
     if (api()) api().open_vb_cable_download();
   });

@@ -2,6 +2,11 @@
 
 All notable changes to **ClearMIC Pro** are documented in this file.
 
+## [3.3.0] - 2026-12-29
+### Added
+- **One-Click VB-Cable Virtual Mic Auto-Installer** in the Setup view — downloads the official `VBCABLE_Driver_Pack46.zip` (with automatic fallback), extracts it cleanly, and launches `VBCABLE_Setup_x64.exe` as Administrator with live step-by-step progress.
+- Aligned package & installer metadata to `3.3.0`.
+
 ## [3.2.0] - 2026-12-29
 ### Added
 - Prominant **Arabic (RTL) / English (LTR)** segmented language switcher in the titlebar.

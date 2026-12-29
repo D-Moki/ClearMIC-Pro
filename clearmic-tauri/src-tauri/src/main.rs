@@ -67,6 +67,12 @@ struct CleanerState {
     improvement_db: f32,
 }
 
+#[derive(Default)]
+struct VbInstallState {
+    status: String, // "idle" | "downloading" | "extracting" | "done" | "error"
+    message: String,
+}
+
 struct AppState {
     engine: AudioEngine,
     presets: BTreeMap<String, PresetDef>,
@@ -74,6 +80,7 @@ struct AppState {
     ab: Arc<Mutex<AbLabState>>,
     ab_play: Mutex<Option<AbPlaybackHolder>>,
     cleaner: Arc<Mutex<CleanerState>>,
+    vb_install: Arc<Mutex<VbInstallState>>,
     hotkey_tid: AtomicU32,
 }
 
@@ -874,6 +881,127 @@ fn open_vb_cable_download() -> Value {
 }
 
 #[tauri::command]
+fn install_vb_cable(state: State<AppState>) -> Value {
+    {
+        let mut vb = state.vb_install.lock().unwrap();
+        if vb.status == "downloading" || vb.status == "extracting" {
+            return json!({ "ok": false, "error": "Installation already in progress" });
+        }
+        vb.status = "downloading".into();
+        vb.message = "Downloading official VBCABLE_Driver_Pack46.zip...".into();
+    }
+
+    let vb_state = Arc::clone(&state.vb_install);
+    thread::spawn(move || {
+        use std::os::windows::process::CommandExt;
+        use std::process::Command;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+        let local_app = std::env::var("LOCALAPPDATA").unwrap_or_else(|_| ".".into());
+        let base_dir = PathBuf::from(local_app).join("ClearMIC_Pro").join("vb_cable");
+        let zip_path = base_dir.join("VBCABLE_Driver_Pack46.zip");
+        let ext_dir = base_dir.join("extracted");
+        let _ = std::fs::create_dir_all(&ext_dir);
+
+        let dl_script = format!(
+            "$ErrorActionPreference='Stop'; \
+             [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; \
+             New-Item -ItemType Directory -Force -Path '{base}' | Out-Null; \
+             try {{ Invoke-WebRequest -Uri 'https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack46.zip' -OutFile '{zip}' -UseBasicParsing -TimeoutSec 45 }} \
+             catch {{ Invoke-WebRequest -Uri 'https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack45.zip' -OutFile '{zip}' -UseBasicParsing -TimeoutSec 45 }}",
+            base = base_dir.to_string_lossy().replace('\'', "''"),
+            zip = zip_path.to_string_lossy().replace('\'', "''"),
+        );
+
+        let dl_res = Command::new("powershell")
+            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &dl_script])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+
+        match dl_res {
+            Ok(out) if out.status.success() && zip_path.exists() => {}
+            Ok(out) => {
+                let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                let mut vb = vb_state.lock().unwrap();
+                vb.status = "error".into();
+                vb.message = if err.is_empty() {
+                    "Download failed — check your internet connection.".into()
+                } else {
+                    err.chars().take(160).collect()
+                };
+                return;
+            }
+            Err(e) => {
+                let mut vb = vb_state.lock().unwrap();
+                vb.status = "error".into();
+                vb.message = format!("Failed to start download: {e}");
+                return;
+            }
+        }
+
+        {
+            let mut vb = vb_state.lock().unwrap();
+            vb.status = "extracting".into();
+            vb.message = "Extracting driver package...".into();
+        }
+
+        let ext_script = format!(
+            "$ErrorActionPreference='Stop'; \
+             if (Test-Path '{ext}') {{ Remove-Item '{ext}' -Recurse -Force }}; \
+             New-Item -ItemType Directory -Force -Path '{ext}' | Out-Null; \
+             Expand-Archive -Path '{zip}' -DestinationPath '{ext}' -Force; \
+             $setup = Join-Path '{ext}' 'VBCABLE_Setup_x64.exe'; \
+             if (-not (Test-Path $setup)) {{ $setup = Join-Path '{ext}' 'VBCABLE_Setup.exe' }}; \
+             if (-not (Test-Path $setup)) {{ throw 'Setup executable not found inside zip.' }}; \
+             Start-Process -FilePath $setup -WorkingDirectory '{ext}' -Verb RunAs",
+            ext = ext_dir.to_string_lossy().replace('\'', "''"),
+            zip = zip_path.to_string_lossy().replace('\'', "''"),
+        );
+
+        let run_res = Command::new("powershell")
+            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &ext_script])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+
+        match run_res {
+            Ok(out) if out.status.success() => {
+                let mut vb = vb_state.lock().unwrap();
+                vb.status = "done".into();
+                vb.message = "Installer launched! Click 'Install Driver', then Re-scan Devices.".into();
+            }
+            Ok(out) => {
+                let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                let mut vb = vb_state.lock().unwrap();
+                vb.status = "error".into();
+                vb.message = if err.to_lowercase().contains("canceled") || err.to_lowercase().contains("cancelled") {
+                    "Administrator prompt was cancelled.".into()
+                } else if err.is_empty() {
+                    "Could not launch VB-Cable installer.".into()
+                } else {
+                    err.chars().take(160).collect()
+                };
+            }
+            Err(e) => {
+                let mut vb = vb_state.lock().unwrap();
+                vb.status = "error".into();
+                vb.message = format!("Extraction/launch error: {e}");
+            }
+        }
+    });
+
+    json!({ "ok": true })
+}
+
+#[tauri::command]
+fn vb_install_status(state: State<AppState>) -> Value {
+    let vb = state.vb_install.lock().unwrap();
+    json!({
+        "state": vb.status,
+        "message": vb.message,
+    })
+}
+
+#[tauri::command]
 fn minimize_window(window: WebviewWindow) {
     let _ = window.minimize();
 }
@@ -1104,6 +1232,7 @@ fn main() {
         ab: Arc::new(Mutex::new(AbLabState::default())),
         ab_play: Mutex::new(None),
         cleaner: Arc::new(Mutex::new(CleanerState::default())),
+        vb_install: Arc::new(Mutex::new(VbInstallState::default())),
         hotkey_tid: AtomicU32::new(0),
     };
 
@@ -1139,6 +1268,8 @@ fn main() {
             auto_calibrate_room,
             open_recordings_folder,
             open_vb_cable_download,
+            install_vb_cable,
+            vb_install_status,
             minimize_window,
             toggle_maximize,
             close_window,

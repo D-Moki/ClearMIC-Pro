@@ -54,6 +54,7 @@
 - **System Tray + Hide-on-Close** — stays live during games & calls.
 - **Customizable Global Hotkeys** — native Win32 `RegisterHotKey` (`Ctrl+Shift+M` Mute, `Ctrl+Shift+N` ON/RAW by default — rebind live from the UI with zero restart!).
 - **Full Bilingual UI** — instant **English (LTR) / Arabic (RTL)** switcher including dynamic System Tray menu localization.
+- **One-Click Virtual Mic Installer** — downloads the official VB-Cable driver pack, extracts it, and launches the elevated Windows installer directly from the Setup tab.
 - **60fps Dual Waveform & 64-bin Log FFT Spectrum Analyzer**.
 
 ---
@@ -76,9 +77,9 @@ flowchart LR
 
 ## 📦 Installation & Virtual Mic Setup
 
-1. Download **`ClearMIC_Pro_Setup.exe`** (~`24.3 MB`) from the **[Latest Release (v3.2.0)](https://github.com/D-Moki/ClearMIC-Pro/releases/latest)** and run it.
+1. Download **`ClearMIC_Pro_Setup.exe`** (~`24.3 MB`) from the **[Latest Release (v3.3.0)](https://github.com/D-Moki/ClearMIC-Pro/releases/latest)** and run it.
 2. *(Optional, to route clean mic audio into Discord, Zoom, OBS, or Windows)*:
-   - Install the free **[VB-Cable Virtual Audio Device](https://vb-audio.com/Cable/)** once (*Run `VBCABLE_Setup_x64.exe` as administrator*).
+   - Open the **Virtual Mic Setup** tab and click **Auto-Install VB-Cable** (or manually install **[VB-Cable](https://vb-audio.com/Cable/)**).
    - Inside **ClearMIC Pro**, pick your real microphone as **Input** and **`CABLE Input (VB-Audio Virtual Cable)`** as **Output** (auto-selected once detected).
    - Inside **Discord / Zoom / OBS**, select **`CABLE Output (VB-Audio Virtual Cable)`** as your microphone and disable the app's built-in noise suppression.
 
