@@ -1,0 +1,32 @@
+[package]
+name = "clearmic-pro"
+version = "2.0.0"
+description = "ClearMIC Pro — Native Rust + Tauri AI Noise Removal & Studio Voice Enhancer"
+authors = ["ClearMIC Pro"]
+edition = "2021"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+cpal = "0.15"
+nnnoiseless = "0.5"
+ort = { version = "2.0.0-rc.15", default-features = false, features = ["load-dynamic", "directml", "ndarray", "std"] }
+rustfft = "6"
+hound = "3.5"
+symphonia = { version = "0.5", default-features = false, features = ["mp3", "aac", "isomp4", "flac", "ogg", "vorbis", "wav", "pcm"] }
+windows-sys = { version = "0.59", features = ["Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging", "Win32_Foundation", "Win32_System_Threading"] }
+rfd = "0.15"
+open = "5"
+chrono = "0.4"
+crossbeam-channel = "0.5"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"

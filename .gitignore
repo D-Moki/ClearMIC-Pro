@@ -1,0 +1,26 @@
+# ClearMIC Pro — Build & Runtime Artifacts
+clearmic-tauri/src-tauri/target/
+clearmic-tauri/resources/*.dll
+clearmic-tauri/resources/*.onnx
+ClearMIC_Pro_Rust/
+ClearMIC_Pro_Setup.exe
+ClearMIC_Pro_v2.0_Backup.zip
+*.zip
+*.exe
+*.dll
+*.onnx
+
+# User Runtime Configuration & Recordings
+clearmic_config.json
+clearmic_custom_presets.json
+recordings/
+*.wav
+*.tmp
+
+# OS & Editor Noise
+Thumbs.db
+Desktop.ini
+.DS_Store
+.vscode/
+.idea/
+*.log
