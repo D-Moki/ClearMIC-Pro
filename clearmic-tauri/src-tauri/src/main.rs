@@ -1144,6 +1144,14 @@ fn spawn_global_hotkeys(app: AppHandle) {
         .ok();
 }
 
+fn show_main_window(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    }
+}
+
 fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     let init_lang = app.state::<AppState>().engine.settings.lock().unwrap().language.clone();
     let (l_show, l_mute, l_ai, l_quit) = tray_labels(&init_lang);
@@ -1166,13 +1174,7 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
         .on_menu_event(|app, event| {
             let st = app.state::<AppState>();
             match event.id.as_ref() {
-                "show" => {
-                    if let Some(w) = app.get_webview_window("main") {
-                        let _ = w.show();
-                        let _ = w.unminimize();
-                        let _ = w.set_focus();
-                    }
-                }
+                "show" => show_main_window(app),
                 "mute" => {
                     let updated = {
                         let mut s = st.engine.settings.lock().unwrap();
@@ -1206,12 +1208,7 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
                 ..
             } = event
             {
-                let app = tray.app_handle();
-                if let Some(w) = app.get_webview_window("main") {
-                    let _ = w.show();
-                    let _ = w.unminimize();
-                    let _ = w.set_focus();
-                }
+                show_main_window(tray.app_handle());
             }
         });
 
@@ -1223,21 +1220,10 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
 }
 
 fn main() {
-    let initial_cfg = load_config();
-    let engine = AudioEngine::start(initial_cfg);
-    let app_state = AppState {
-        engine,
-        presets: build_presets(),
-        custom_presets: Mutex::new(load_custom_presets()),
-        ab: Arc::new(Mutex::new(AbLabState::default())),
-        ab_play: Mutex::new(None),
-        cleaner: Arc::new(Mutex::new(CleanerState::default())),
-        vb_install: Arc::new(Mutex::new(VbInstallState::default())),
-        hotkey_tid: AtomicU32::new(0),
-    };
-
-    tauri::Builder::default()
-        .manage(app_state)
+    let app = tauri::Builder::default()
+        // Closing the window only hides it, so people start the app again to get it back. A second
+        // copy would process the same microphone too, and the voice would come out twice.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main_window(app)))
         .setup(|app| {
             let _ = setup_tray(app.handle());
             spawn_global_hotkeys(app.handle().clone());
@@ -1275,6 +1261,20 @@ fn main() {
             close_window,
             quit_app,
         ])
-        .run(tauri::generate_context!())
+        .build(tauri::generate_context!())
         .expect("error while running ClearMIC Pro");
+
+    // A second copy has exited by now, so only one ever opens the audio devices. No window exists
+    // before `run`, so every command finds this state in place.
+    app.manage(AppState {
+        engine: AudioEngine::start(load_config()),
+        presets: build_presets(),
+        custom_presets: Mutex::new(load_custom_presets()),
+        ab: Arc::new(Mutex::new(AbLabState::default())),
+        ab_play: Mutex::new(None),
+        cleaner: Arc::new(Mutex::new(CleanerState::default())),
+        vb_install: Arc::new(Mutex::new(VbInstallState::default())),
+        hotkey_tid: AtomicU32::new(0),
+    });
+    app.run(|_, _| {});
 }
