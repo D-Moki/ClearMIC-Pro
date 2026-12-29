@@ -1,5 +1,6 @@
 //! Offline audio processing & universal file cleaner (WAV, MP3, M4A, AAC, FLAC, OGG) in pure Rust.
 
+use std::collections::VecDeque;
 use std::fs::File;
 use std::path::Path;
 
@@ -17,6 +18,57 @@ use crate::denoiser::NoiseSuppressor;
 use crate::dsp::{StudioDsp, LOOKAHEAD_SAMPLES};
 use crate::presets::{AppSettings, BLOCK_SIZE, SAMPLE_RATE};
 
+/// Catmull-Rom cubic between `p[1]` and `p[2]`, at `t` = 0..1 of the way.
+#[inline]
+fn catmull_rom(p: [f32; 4], t: f32) -> f32 {
+    let t2 = t * t;
+    let t3 = t2 * t;
+    0.5 * ((2.0 * p[1])
+        + (-p[0] + p[2]) * t
+        + (2.0 * p[0] - 5.0 * p[1] + 4.0 * p[2] - p[3]) * t2
+        + (-p[0] + 3.0 * p[1] - 3.0 * p[2] + p[3]) * t3)
+}
+
+/// Streaming twin of `resample_linear` for live audio. It remembers where it stopped, so chunks
+/// join seamlessly; resampling each chunk on its own leaves a small click at every chunk edge.
+pub struct StreamResampler {
+    from_sr: u32,
+    step: f64, // input samples per output sample
+    t: f64,    // where the next output sample falls between hist[1] and hist[2]
+    hist: [f32; 4],
+}
+
+impl StreamResampler {
+    pub fn new(from_sr: u32, to_sr: u32) -> Self {
+        Self {
+            from_sr,
+            step: from_sr as f64 / to_sr as f64,
+            t: 0.0,
+            hist: [0.0; 4],
+        }
+    }
+
+    pub fn from_sr(&self) -> u32 {
+        self.from_sr
+    }
+
+    /// Convert `input` and append the result to `out`.
+    pub fn process(&mut self, input: &[f32], out: &mut VecDeque<f32>) {
+        if self.step == 1.0 {
+            out.extend(input.iter().copied());
+            return;
+        }
+        for &x in input {
+            self.hist = [self.hist[1], self.hist[2], self.hist[3], x];
+            while self.t < 1.0 {
+                out.push_back(catmull_rom(self.hist, self.t as f32));
+                self.t += self.step;
+            }
+            self.t -= 1.0;
+        }
+    }
+}
+
 /// High-quality 4-point Catmull-Rom Cubic Hermite resampler (eliminates linear aliasing).
 pub fn resample_linear(input: &[f32], from_sr: u32, to_sr: u32) -> Vec<f32> {
     if from_sr == to_sr || input.is_empty() {
@@ -32,20 +84,13 @@ pub fn resample_linear(input: &[f32], from_sr: u32, to_sr: u32) -> Vec<f32> {
         let pos = i as f64 * ratio;
         let idx = pos.floor() as isize;
         let t = (pos - idx as f64) as f32;
-        let t2 = t * t;
-        let t3 = t2 * t;
 
         let p0 = input[idx.saturating_sub(1).clamp(0, last as isize) as usize];
         let p1 = input[idx.clamp(0, last as isize) as usize];
         let p2 = input[(idx + 1).clamp(0, last as isize) as usize];
         let p3 = input[(idx + 2).clamp(0, last as isize) as usize];
 
-        let val = 0.5
-            * ((2.0 * p1)
-                + (-p0 + p2) * t
-                + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2
-                + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t3);
-        out.push(val.clamp(-1.5, 1.5));
+        out.push(catmull_rom([p0, p1, p2, p3], t).clamp(-1.5, 1.5));
     }
     out
 }
@@ -327,4 +372,47 @@ where
         clean_floor_db: (clean_db * 10.0).round() / 10.0,
         improvement_db: (imp_db * 10.0).round() / 10.0,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn live_resampler_ignores_how_the_audio_is_chunked() {
+        let x: Vec<f32> = (0..44_100).map(|i| (i as f32 * 0.17).sin() * 0.5).collect();
+        let convert = |chunk: usize| {
+            let mut rs = StreamResampler::new(44_100, 48_000);
+            let mut out = VecDeque::new();
+            x.chunks(chunk).for_each(|c| rs.process(c, &mut out));
+            out
+        };
+        let whole = convert(x.len());
+        assert!(whole.len().abs_diff(48_000) <= 1, "one second became {} samples", whole.len());
+        for chunk in [441, 448, 512, 7] {
+            assert_eq!(convert(chunk), whole, "{chunk}-sample chunks");
+        }
+    }
+
+    #[test]
+    fn cleaned_audio_lines_up_with_the_original() {
+        let x: Vec<f32> = (0..48_000)
+            .map(|i| {
+                let t = i as f32 / 48_000.0;
+                0.2 * (std::f32::consts::TAU * (200.0 * t + 350.0 * t * t)).sin()
+            })
+            .collect();
+        for (engine, limiter_enabled) in [("rnnoise", true), ("spectral", true), ("spectral", false)] {
+            let settings = AppSettings { engine: engine.into(), limiter_enabled, ..Default::default() };
+            let (clean, ..) = process_buffer_offline(&x, SAMPLE_RATE, &settings, |_| {});
+            assert_eq!(clean.len(), x.len());
+
+            let score = |lag: isize| -> f32 {
+                (20_000..26_000).map(|i| clean[(i as isize + lag) as usize] * x[i]).sum()
+            };
+            let lag = (-1500..1500).max_by(|&a, &b| score(a).total_cmp(&score(b))).unwrap();
+            // The EQ shifts phase a little; a missed delay would be off by 96 samples or more.
+            assert!(lag.abs() <= 12, "{engine}, limiter {limiter_enabled}: off by {lag} samples");
+        }
+    }
 }

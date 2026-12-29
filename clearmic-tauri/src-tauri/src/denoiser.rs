@@ -718,7 +718,7 @@ mod tests {
     /// Lag (in samples) at which `out` matches `input` best.
     fn best_lag(input: &[f32], out: &[f32]) -> usize {
         let score = |lag: usize| -> f32 {
-            (30_000..50_000).map(|i| out[i] * input[i - lag]).sum()
+            (30_000..40_000).map(|i| out[i] * input[i - lag]).sum()
         };
         (0..1500).max_by(|&a, &b| score(a).total_cmp(&score(b))).unwrap()
     }

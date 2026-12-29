@@ -16,7 +16,7 @@ use serde::Serialize;
 
 use crate::denoiser::NoiseSuppressor;
 use crate::dsp::{lin_to_db, StudioDsp};
-use crate::file_cleaner::resample_linear;
+use crate::file_cleaner::StreamResampler;
 use crate::presets::{AppSettings, SAMPLE_RATE};
 
 const FFT_SIZE: usize = 1024;
@@ -157,9 +157,12 @@ pub fn list_audio_devices() -> DeviceListResponse {
     }
 }
 
+/// Audio waiting for an output device, already converted from 48 kHz to the device's own rate.
 pub(crate) struct OutputRing {
     buf: VecDeque<f32>,
     last: f32,
+    rate: u32,
+    resampler: StreamResampler,
 }
 
 impl OutputRing {
@@ -167,6 +170,8 @@ impl OutputRing {
         Self {
             buf: VecDeque::with_capacity(SAMPLE_RATE as usize / 2),
             last: 0.0,
+            rate: SAMPLE_RATE,
+            resampler: StreamResampler::new(SAMPLE_RATE, SAMPLE_RATE),
         }
     }
 
@@ -175,20 +180,24 @@ impl OutputRing {
         self.last = 0.0;
     }
 
+    /// Start over for a device that plays `rate` samples per second.
+    fn set_rate(&mut self, rate: u32) {
+        self.clear();
+        self.rate = rate;
+        self.resampler = StreamResampler::new(SAMPLE_RATE, rate);
+    }
+
     fn push(&mut self, samples: &[f32]) {
+        self.resampler.process(samples, &mut self.buf);
         // Ultra-tight latency ceiling: keep ring buffer under ~30 ms (1440 samples @ 48 kHz)
         // Eliminates the old 110 ms queue bloat that caused noticeable delay in Discord!
-        let max_fill = 1440usize;
-        if self.buf.len() + samples.len() > max_fill {
-            let drop = (self.buf.len() + samples.len()) - max_fill;
-            let to_drain = drop.min(self.buf.len());
-            self.buf.drain(..to_drain);
-        }
-        self.buf.extend(samples.iter().copied());
+        let max_fill = self.rate as usize * 30 / 1000;
+        let excess = self.buf.len().saturating_sub(max_fill);
+        self.buf.drain(..excess);
     }
 
     fn buffered_ms(&self) -> f32 {
-        (self.buf.len() as f32 / SAMPLE_RATE as f32) * 1000.0
+        (self.buf.len() as f32 / self.rate as f32) * 1000.0
     }
 
     fn pop_into(&mut self, out: &mut [f32], channels: usize, gain: f32) {
@@ -614,6 +623,9 @@ pub fn open_output_device(
     cfg_low.buffer_size = BufferSize::Fixed(512);
     let cfg_def: StreamConfig = def_cfg.clone().into();
     let vol_fn = Arc::new(vol_fn);
+    if let Ok(mut r) = ring.lock() {
+        r.set_rate(sr);
+    }
 
     let build_out = |cfg: &StreamConfig| {
         let r_i = Arc::clone(&ring);
@@ -808,6 +820,7 @@ fn dsp_worker_loop(
     let mut viz_raw = vec![0.0_f32; FFT_SIZE];
     let mut viz_out = vec![0.0_f32; FFT_SIZE];
     let mut in_fifo = VecDeque::<f32>::with_capacity(4096);
+    let mut in_resampler = StreamResampler::new(SAMPLE_RATE, SAMPLE_RATE);
     let mut block = suppressor.block_size();
     let mut raw_blk = vec![0.0_f32; block];
     let mut out_blk = vec![0.0_f32; block];
@@ -840,12 +853,10 @@ fn dsp_worker_loop(
             }
         }
 
-        if sr == SAMPLE_RATE {
-            in_fifo.extend(chunk.iter().copied());
-        } else {
-            let resampled = resample_linear(&chunk, sr, SAMPLE_RATE);
-            in_fifo.extend(resampled.iter().copied());
+        if sr != in_resampler.from_sr() {
+            in_resampler = StreamResampler::new(sr, SAMPLE_RATE);
         }
+        in_resampler.process(&chunk, &mut in_fifo);
 
         // Process in the engine's own block (10 ms RNNoise, 10.67 ms others) — zero per-block heap allocation!
         while in_fifo.len() >= block {
@@ -960,6 +971,39 @@ fn dsp_worker_loop(
                     t.engine_status = suppressor.status_text.clone();
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn output_keeps_its_pitch_on_devices_at_any_rate() {
+        for rate in [48_000_u32, 44_100, 96_000, 16_000] {
+            let mut ring = OutputRing::new();
+            ring.set_rate(rate);
+            let tone = |i: usize| (std::f64::consts::TAU * 1000.0 * i as f64 / 48_000.0).sin() as f32;
+
+            // The engine delivers 10 ms at 48 kHz, the device takes 10 ms at its own rate.
+            ring.push(&(0..480).map(tone).collect::<Vec<_>>());
+            let mut played = Vec::new();
+            for block in 1..=110 {
+                ring.push(&(block * 480..(block + 1) * 480).map(tone).collect::<Vec<_>>());
+                let mut buf = vec![0.0; rate as usize / 100];
+                ring.pop_into(&mut buf, 1, 1.0);
+                played.extend(buf);
+            }
+
+            // One second, after the start-up: a 1 kHz sine and nothing else.
+            let second = &played[rate as usize / 10..rate as usize * 11 / 10];
+            let rising = second.windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count();
+            assert!((999..=1001).contains(&rising), "{rate} Hz device plays {rising} Hz");
+
+            let w = std::f32::consts::TAU * 1000.0 / rate as f32;
+            let bend = second.windows(3).map(|s| (s[2] - 2.0 * s[1] + s[0]).abs()).fold(0.0, f32::max);
+            assert!(bend < w * w * 1.1, "{rate} Hz device: the waveform jumps");
         }
     }
 }
