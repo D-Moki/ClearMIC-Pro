@@ -2,6 +2,24 @@
 
 All notable changes to **ClearMIC Pro** are documented in this file.
 
+## [Unreleased]
+### Fixed
+- **RNNoise (the default engine) no longer echoes itself:** the original and the denoised voice were mixed 19 ms apart, which made it sound hollow. RNNoise now runs on its native 10 ms block, so its real delay is the advertised **10 ms** instead of `19.3 ms`, and the small dropouts right after it starts are gone.
+- **Outputs that are not at 48 kHz** (a 44.1 kHz headset or VB-Cable, for example) played at the wrong pitch with constant crackling.
+- **Microphones that are not at 48 kHz** had a small click at every buffer edge.
+- **Feedback loop:** the app no longer falls back to VB-Cable's own `CABLE Output` as the microphone.
+- **Auto-Gain** did not follow the voice while the noise gate was off.
+- **A/B lab and file cleaner:** the cleaned audio now lines up with the original.
+- **"Install for all users":** settings, presets and recordings could not be saved. They now go to `%LOCALAPPDATA%\ClearMIC_Pro` when the app folder is read-only.
+- **Opening the app again** while it is in the tray brings its window back instead of starting a second copy.
+- **Hotkeys** can be recorded while an Arabic keyboard layout is active, and a letter or digit on its own is refused, because it would stop working in every other program.
+- **Arabic layout:** values such as `-32 dB` and `50 Hz` are no longer shown backwards.
+- **Re-scan Devices** selects VB-Cable once it is installed, as the setup steps say.
+### Security
+- An imported preset file could run code inside the app. Preset texts are now treated as plain text, and a content security policy is enabled.
+### Added
+- Unit tests, and a GitHub Actions check that tests and builds the app on Windows.
+
 ## [3.6.0] - 2026-12-29
 ### Fixed / Performance
 - **Massive CPU & RAM Reduction (measured on 8-core laptop):**

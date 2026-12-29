@@ -1,7 +1,9 @@
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 
 pub const SAMPLE_RATE: u32 = 48_000;
 pub const BLOCK_SIZE: usize = 512; // 10.67 ms at 48 kHz — matches DeepFilterNet3 native hop for ultra-low latency!
@@ -308,6 +310,7 @@ pub fn build_presets() -> BTreeMap<String, PresetDef> {
     m
 }
 
+/// Folder of the exe, which also holds the bundled DLLs and model.
 pub fn app_dir() -> PathBuf {
     std::env::current_exe()
         .ok()
@@ -315,52 +318,75 @@ pub fn app_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
-pub fn config_path() -> PathBuf {
-    app_dir().join("clearmic_config.json")
+/// Where settings, presets and recordings live: beside the exe if that folder is writable,
+/// otherwise in the user's AppData. "Install for all users" puts the exe in Program Files,
+/// where saving fails unless the app runs as administrator.
+pub fn data_dir() -> PathBuf {
+    static DIR: OnceLock<PathBuf> = OnceLock::new();
+    DIR.get_or_init(|| pick_data_dir(app_dir(), std::env::var_os("LOCALAPPDATA").map(PathBuf::from)))
+        .clone()
 }
 
-pub fn recordings_dir() -> PathBuf {
-    let dir = app_dir().join("recordings");
+fn pick_data_dir(app: PathBuf, local_app_data: Option<PathBuf>) -> PathBuf {
+    let probe = app.join(format!("write_test_{}.tmp", std::process::id()));
+    if fs::write(&probe, b"").is_ok() {
+        let _ = fs::remove_file(&probe);
+        return app;
+    }
+    let Some(base) = local_app_data else {
+        return app;
+    };
+    let dir = base.join("ClearMIC_Pro");
     let _ = fs::create_dir_all(&dir);
     dir
 }
 
-pub fn load_config() -> AppSettings {
-    let path = config_path();
-    if let Ok(raw) = fs::read_to_string(&path) {
-        if let Ok(cfg) = serde_json::from_str::<AppSettings>(&raw) {
-            return cfg;
-        }
+pub fn recordings_dir() -> PathBuf {
+    let dir = data_dir().join("recordings");
+    let _ = fs::create_dir_all(&dir);
+    dir
+}
+
+const CONFIG_FILE: &str = "clearmic_config.json";
+const CUSTOM_PRESETS_FILE: &str = "clearmic_custom_presets.json";
+
+/// Falls back to the copy beside the exe, which an earlier version may have written there.
+fn load_json<T: DeserializeOwned>(name: &str) -> Option<T> {
+    [data_dir(), app_dir()]
+        .iter()
+        .find_map(|dir| serde_json::from_str(&fs::read_to_string(dir.join(name)).ok()?).ok())
+}
+
+/// Writes a temporary file and swaps it in, so a crash halfway through cannot leave a damaged
+/// file, which would silently reset everything on the next start.
+fn save_json<T: Serialize>(path: &Path, value: &T) {
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let _guard = ONE_AT_A_TIME.lock();
+    let Ok(json) = serde_json::to_string_pretty(value) else {
+        return;
+    };
+    let tmp = path.with_extension("tmp");
+    if fs::write(&tmp, &json).is_ok() && fs::rename(&tmp, path).is_err() {
+        // Something (an antivirus scan, for example) has the file open: overwrite it instead
+        let _ = fs::write(path, &json);
+        let _ = fs::remove_file(&tmp);
     }
-    AppSettings::default()
+}
+
+pub fn load_config() -> AppSettings {
+    load_json(CONFIG_FILE).unwrap_or_default()
 }
 
 pub fn save_config(cfg: &AppSettings) {
-    let path = config_path();
-    if let Ok(json) = serde_json::to_string_pretty(cfg) {
-        let _ = fs::write(path, json);
-    }
-}
-
-pub fn custom_presets_path() -> PathBuf {
-    app_dir().join("clearmic_custom_presets.json")
+    save_json(&data_dir().join(CONFIG_FILE), cfg);
 }
 
 pub fn load_custom_presets() -> BTreeMap<String, PresetDef> {
-    let path = custom_presets_path();
-    if let Ok(raw) = fs::read_to_string(&path) {
-        if let Ok(map) = serde_json::from_str::<BTreeMap<String, PresetDef>>(&raw) {
-            return map;
-        }
-    }
-    BTreeMap::new()
+    load_json(CUSTOM_PRESETS_FILE).unwrap_or_default()
 }
 
 pub fn save_custom_presets(map: &BTreeMap<String, PresetDef>) {
-    let path = custom_presets_path();
-    if let Ok(json) = serde_json::to_string_pretty(map) {
-        let _ = fs::write(path, json);
-    }
+    save_json(&data_dir().join(CUSTOM_PRESETS_FILE), map);
 }
 
 pub fn preset_params_from_settings(s: &AppSettings) -> PresetParams {
@@ -383,5 +409,47 @@ pub fn preset_params_from_settings(s: &AppSettings) -> PresetParams {
         compressor: s.compressor,
         output_gain_db: s.output_gain_db,
         limiter_enabled: s.limiter_enabled,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("clearmic_{name}_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn data_goes_to_appdata_only_when_the_app_folder_is_read_only() {
+        let root = scratch_dir("data_dir");
+        let appdata = root.join("AppData");
+
+        assert_eq!(pick_data_dir(root.clone(), Some(appdata.clone())), root);
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 0, "the write test leaves nothing behind");
+
+        // A folder that cannot be written to (here: it does not exist)
+        let locked = root.join("Program Files");
+        let picked = pick_data_dir(locked.clone(), Some(appdata.clone()));
+        assert_eq!(picked, appdata.join("ClearMIC_Pro"));
+        assert!(picked.is_dir());
+        assert_eq!(pick_data_dir(locked.clone(), None), locked);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn saving_replaces_the_old_file_and_cleans_up() {
+        let root = scratch_dir("save_json");
+        let path = root.join(CONFIG_FILE);
+        save_json(&path, &AppSettings::default());
+        save_json(&path, &AppSettings { denoise_strength: 12.0, ..Default::default() });
+
+        let saved: AppSettings = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(saved.denoise_strength, 12.0);
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 1, "no temporary file left");
+        fs::remove_dir_all(root).unwrap();
     }
 }

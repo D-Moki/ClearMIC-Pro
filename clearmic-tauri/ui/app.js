@@ -49,9 +49,9 @@ const I18N = {
     toast_exported: "تم تصدير البريسيتات إلى: ",
     toast_imported: "تم استيراد البريسيتات بنجاح: ",
     toast_hotkeys_saved: "تم تفعيل الاختصارات الجديدة فوراً! ✓",
+    toast_hotkey_needs_mod: "ضيف Ctrl أو Alt أو Win، لأن الحرف أو الرقم لوحده هيبطل يتكتب في أي برنامج",
     toast_preset_saved: "تم حفظ البريسيت بنجاح: ",
     toast_preset_deleted: "تم حذف البريسيت",
-    cleaner_title: "تنظيف وتحسين ملفات الصوت (WAV / MP3 / M4A / FLAC / OGG)",
     label_monitor_dev: "🎧 سماعة المراقبة (علشان تسمع نفسك)",
     label_monitor_vol: "صوت المراقبة",
     btn_monitor: "اسمع نفسك",
@@ -87,9 +87,10 @@ const I18N = {
     sec_eq_curve: "منحنى الصوت الحي (Studio EQ Curve)",
     btn_reset_preset: "إعادة ضبط البريسيت",
     lbl_lowcut: "قطع الهمهمة (Low Cut)",
-    lbl_warmth: "دفء وفخامة (165 Hz)",
-    lbl_demud: "تنظيف الكتمة (320 Hz)",
-    lbl_clarity: "وضوح الحروف (3.4 kHz)",
+    // \u200e (left-to-right mark) keeps "165 Hz" from turning into "Hz 165" inside Arabic text
+    lbl_warmth: "دفء وفخامة (\u200e165 Hz)",
+    lbl_demud: "تنظيف الكتمة (\u200e320 Hz)",
+    lbl_clarity: "وضوح الحروف (\u200e3.4 kHz)",
     lbl_air: "نعومة ولمعة (Air 10.5k)",
     lbl_ingain: "حساسية المايك (Input Gain)",
     sec_dynamics: "البوابة الذكية وحماية الصوت (Gate & Limiter)",
@@ -112,7 +113,7 @@ const I18N = {
     ab_stat_raw: "ضوضاء الخلفية الأصلية",
     ab_stat_clean: "ضوضاء بعد التنظيف",
     ab_stat_gain: "نسبة التحسّن",
-    cleaner_title: "تنظيف وتحسين ملفات الصوت (WAV / FLAC / OGG)",
+    cleaner_title: "تنظيف وتحسين ملفات الصوت (WAV / MP3 / M4A / FLAC / OGG)",
     cleaner_sub: "يعالج أي تسجيل بنفس قوة الذكاء الاصطناعي وسلسلة الاستوديو الحالية",
     btn_open_folder: "فتح مجلد الملفات",
     cleaner_pick_hint: "اختر ملف صوت لتنظيفه بجودة استوديو",
@@ -190,9 +191,9 @@ const I18N = {
     toast_exported: "Exported presets to: ",
     toast_imported: "Imported presets count: ",
     toast_hotkeys_saved: "Global hotkeys updated live! ✓",
+    toast_hotkey_needs_mod: "Add Ctrl, Alt or Win: a letter or digit on its own would stop working in every program",
     toast_preset_saved: "Custom preset saved: ",
     toast_preset_deleted: "Preset deleted",
-    cleaner_title: "Audio File Cleaner (WAV / MP3 / M4A / FLAC / OGG)",
     label_monitor_dev: "🎧 Monitor Headphones",
     label_monitor_vol: "Monitor Volume",
     btn_monitor: "Hear Yourself",
@@ -253,7 +254,7 @@ const I18N = {
     ab_stat_raw: "Raw Noise Floor",
     ab_stat_clean: "Clean Noise Floor",
     ab_stat_gain: "SNR Improvement",
-    cleaner_title: "Audio File Cleaner (WAV / FLAC / OGG)",
+    cleaner_title: "Audio File Cleaner (WAV / MP3 / M4A / FLAC / OGG)",
     cleaner_sub: "Processes recordings with your active AI & Studio DSP chain",
     btn_open_folder: "Open Folder",
     cleaner_pick_hint: "Pick an audio recording to clean at studio quality",
@@ -582,13 +583,24 @@ function renderPresets() {
     const name = state.lang === "ar" ? p.name_ar : p.name_en;
     const desc = state.lang === "ar" ? p.desc_ar : p.desc_en;
     btn.innerHTML = `
-      ${isCustom ? `<span class="preset-del" data-del="${key}" title="Delete">×</span>` : ""}
       <div class="preset-top">
         <div class="preset-icon">${PRESET_ICONS[p.icon] || PRESET_ICONS.mic}</div>
-        <div class="preset-name">${name}</div>
+        <div class="preset-name"></div>
       </div>
-      <div class="preset-desc">${desc}</div>
+      <div class="preset-desc"></div>
     `;
+    // Custom presets can come from a file somebody shared. Insert their text as text: as HTML, a
+    // name could carry a script that controls the app.
+    btn.querySelector(".preset-name").textContent = name;
+    btn.querySelector(".preset-desc").textContent = desc;
+    if (isCustom) {
+      const del = document.createElement("span");
+      del.className = "preset-del";
+      del.dataset.del = key;
+      del.title = "Delete";
+      del.textContent = "×";
+      btn.prepend(del);
+    }
     btn.addEventListener("click", async (ev) => {
       if (ev.target && ev.target.dataset && ev.target.dataset.del) {
         ev.stopPropagation();
@@ -731,6 +743,15 @@ function setupEventListeners() {
   }
 
   // Hotkey Combo Recorder
+  // e.key follows the keyboard layout: on an Arabic one the M key says "ة", and Shift+1 says "!".
+  // Hotkeys work on the key itself, so whatever is not a Latin letter or digit is read from e.code.
+  const hotkeyName = (e) => {
+    if (/^Numpad[0-9]$/.test(e.code)) return e.code;
+    if (/^[a-z0-9]$/i.test(e.key)) return e.key.toUpperCase();
+    const physical = /^(?:Key|Digit)([A-Z0-9])$/.exec(e.code);
+    if (physical) return physical[1];
+    return e.key === " " ? "Space" : e.key;
+  };
   const bindHotkeyCapture = (id) => {
     const el = $(id);
     if (!el) return;
@@ -745,9 +766,12 @@ function setupEventListeners() {
       const k = e.key;
       const ignore = ["Control", "Alt", "Shift", "Meta"];
       if (ignore.includes(k)) return;
-      let label = k.length === 1 ? k.toUpperCase() : k;
-      if (k === " ") label = "Space";
-      if (/^F([1-9]|1[0-2])$/i.test(k)) label = k.toUpperCase();
+      const label = hotkeyName(e);
+      const typesText = label.length === 1 || label === "Space" || label.startsWith("Numpad");
+      if (typesText && !(e.ctrlKey || e.altKey || e.metaKey)) {
+        showToast(t("toast_hotkey_needs_mod"), true);
+        return;
+      }
       parts.push(label);
       el.value = parts.join("+");
     });
@@ -866,7 +890,7 @@ function setupEventListeners() {
         if (res && res.ok && res.settings) {
           state.settings = res.settings;
           syncControlsFromSettings();
-          showToast(`${t("calibrated_ok")}${res.room_floor_db.toFixed(1)} dB • Hum: ${res.detected_hum.toUpperCase()}`);
+          showToast(`${t("calibrated_ok")}\u200e${res.room_floor_db.toFixed(1)} dB • Hum: ${res.detected_hum.toUpperCase()}`);
         } else {
           showToast(res?.error || "Calibration failed", true);
         }
@@ -984,6 +1008,12 @@ async function refreshDevices(notify = false) {
   const info = await api().get_devices();
   if (info) {
     state.devices = info;
+    // VB-Cable was just installed and nothing is routed yet: use it, as the setup steps promise
+    const cable = info.outputs.find((d) => d.is_vb_cable);
+    if (cable && !state.settings.output_device) {
+      state.settings.output_device = cable.index;
+      await api().set_devices(state.settings.input_device, cable.index, state.settings.monitor_device);
+    }
     populateDeviceSelects();
     if (notify) showToast(t("toast_devices_refreshed"));
   }

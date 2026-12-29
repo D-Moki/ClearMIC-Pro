@@ -1599,3 +1599,16 @@ input[type="range"].studio-slider::-webkit-slider-thumb:hover {
 .ab-playhead.active {
   opacity: 1;
 }
+
+/* Numbers with a unit, and the text drawn on the EQ graph, read left to right in Arabic too.
+   Without this "-32 dB" shows up as "dB 32-". */
+.sidebar-stat .value,
+.meter-labels .mono,
+.nr-val,
+.slider-val,
+.st-value,
+#humSeg .seg-btn,
+canvas {
+  direction: ltr;
+  unicode-bidi: isolate;
+}

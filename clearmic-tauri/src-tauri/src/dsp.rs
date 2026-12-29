@@ -177,7 +177,7 @@ impl Biquad {
     }
 }
 
-const LOOKAHEAD_SAMPLES: usize = 96; // 2 ms @ 48 kHz ultra-low-latency lookahead limiter
+pub const LOOKAHEAD_SAMPLES: usize = 96; // 2 ms @ 48 kHz ultra-low-latency lookahead limiter
 
 #[derive(Default, Clone, Copy)]
 pub struct DspMetrics {
@@ -640,7 +640,8 @@ impl StudioDsp {
 
         // 5) Speech-Only Broadcast Auto-Gain Leveler (targets -18.5 dBFS RMS)
         if s.auto_gain_enabled {
-            let is_speaking = self.gate_open
+            // With the gate switched off, `gate_open` keeps whatever value it last had
+            let is_speaking = (self.gate_open || !s.gate_enabled)
                 && blk_db > -38.0
                 && speech_prob.map(|p| p > 0.35).unwrap_or(true);
             if is_speaking {
@@ -768,5 +769,29 @@ impl StudioDsp {
         let out_rms = (out_sq / n as f64 + 1e-12).sqrt() as f32;
         self.metrics.rms_out_db = lin_to_db(out_rms);
         self.metrics.peak_out_db = lin_to_db(out_peak);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn auto_gain_follows_the_voice_with_the_gate_on_or_off() {
+        let settled_gain = |level: f32, gate_enabled: bool| {
+            let s = AppSettings { gate_enabled, dereverb: 0.0, ..Default::default() };
+            let mut dsp = StudioDsp::new(48_000);
+            for block in 0..500 {
+                let mut blk: Vec<f32> = (0..BLOCK_SIZE)
+                    .map(|i| level * ((block * BLOCK_SIZE + i) as f32 * 0.0393).sin())
+                    .collect();
+                dsp.process_post(&mut blk, &s, Some(0.95));
+            }
+            dsp.metrics.agc_gain_db
+        };
+        for gate in [true, false] {
+            assert!(settled_gain(0.03, gate) > 8.0, "gate {gate}: a quiet voice is not raised");
+            assert!(settled_gain(0.5, gate) < -5.0, "gate {gate}: a loud voice is not lowered");
+        }
     }
 }

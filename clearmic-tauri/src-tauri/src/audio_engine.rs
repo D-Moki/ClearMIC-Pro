@@ -16,8 +16,8 @@ use serde::Serialize;
 
 use crate::denoiser::NoiseSuppressor;
 use crate::dsp::{lin_to_db, StudioDsp};
-use crate::file_cleaner::resample_linear;
-use crate::presets::{AppSettings, BLOCK_SIZE, SAMPLE_RATE};
+use crate::file_cleaner::StreamResampler;
+use crate::presets::{AppSettings, SAMPLE_RATE};
 
 const FFT_SIZE: usize = 1024;
 const SPEC_BINS: usize = 64;
@@ -157,9 +157,12 @@ pub fn list_audio_devices() -> DeviceListResponse {
     }
 }
 
+/// Audio waiting for an output device, already converted from 48 kHz to the device's own rate.
 pub(crate) struct OutputRing {
     buf: VecDeque<f32>,
     last: f32,
+    rate: u32,
+    resampler: StreamResampler,
 }
 
 impl OutputRing {
@@ -167,6 +170,8 @@ impl OutputRing {
         Self {
             buf: VecDeque::with_capacity(SAMPLE_RATE as usize / 2),
             last: 0.0,
+            rate: SAMPLE_RATE,
+            resampler: StreamResampler::new(SAMPLE_RATE, SAMPLE_RATE),
         }
     }
 
@@ -175,20 +180,24 @@ impl OutputRing {
         self.last = 0.0;
     }
 
+    /// Start over for a device that plays `rate` samples per second.
+    fn set_rate(&mut self, rate: u32) {
+        self.clear();
+        self.rate = rate;
+        self.resampler = StreamResampler::new(SAMPLE_RATE, rate);
+    }
+
     fn push(&mut self, samples: &[f32]) {
+        self.resampler.process(samples, &mut self.buf);
         // Ultra-tight latency ceiling: keep ring buffer under ~30 ms (1440 samples @ 48 kHz)
         // Eliminates the old 110 ms queue bloat that caused noticeable delay in Discord!
-        let max_fill = 1440usize;
-        if self.buf.len() + samples.len() > max_fill {
-            let drop = (self.buf.len() + samples.len()) - max_fill;
-            let to_drain = drop.min(self.buf.len());
-            self.buf.drain(..to_drain);
-        }
-        self.buf.extend(samples.iter().copied());
+        let max_fill = self.rate as usize * 30 / 1000;
+        let excess = self.buf.len().saturating_sub(max_fill);
+        self.buf.drain(..excess);
     }
 
     fn buffered_ms(&self) -> f32 {
-        (self.buf.len() as f32 / SAMPLE_RATE as f32) * 1000.0
+        (self.buf.len() as f32 / self.rate as f32) * 1000.0
     }
 
     fn pop_into(&mut self, out: &mut [f32], channels: usize, gain: f32) {
@@ -471,6 +480,26 @@ fn extract_mono_i16(frame: &[i16], ch_mode: u8) -> f32 {
     }
 }
 
+/// Order in which to try microphones, lowest first.
+fn input_rank(name: &str, requested: Option<&str>, default: Option<&str>) -> u8 {
+    let low = name.to_lowercase();
+    if requested == Some(name) {
+        0
+    } else if is_vb_cable(name) {
+        // "CABLE Output" carries what we send to "CABLE Input". Falling back to it (Windows may
+        // well have made it the default microphone) would feed the app its own output.
+        5
+    } else if default == Some(name) {
+        1
+    } else if low.contains("external microphone") {
+        2
+    } else if low.contains("droidcam") {
+        4
+    } else {
+        3
+    }
+}
+
 fn open_input_device(
     name_opt: Option<&str>,
     audio_tx: Sender<(Vec<f32>, u32)>,
@@ -485,25 +514,7 @@ fn open_input_device(
         .unwrap_or_default();
 
     all_devs.sort_by_key(|d| {
-        let nm = d.name().unwrap_or_default();
-        let low = nm.to_lowercase();
-        if let Some(req) = name_opt {
-            if nm == req {
-                return 0;
-            }
-        }
-        if let Some(ref def) = default_name {
-            if &nm == def {
-                return 1;
-            }
-        }
-        if low.contains("external microphone") {
-            return 2;
-        }
-        if low.contains("droidcam") {
-            return 4;
-        }
-        3
+        input_rank(&d.name().unwrap_or_default(), name_opt, default_name.as_deref())
     });
 
     let mut requested_err = String::new();
@@ -614,6 +625,9 @@ pub fn open_output_device(
     cfg_low.buffer_size = BufferSize::Fixed(512);
     let cfg_def: StreamConfig = def_cfg.clone().into();
     let vol_fn = Arc::new(vol_fn);
+    if let Ok(mut r) = ring.lock() {
+        r.set_rate(sr);
+    }
 
     let build_out = |cfg: &StreamConfig| {
         let r_i = Arc::clone(&ring);
@@ -808,8 +822,10 @@ fn dsp_worker_loop(
     let mut viz_raw = vec![0.0_f32; FFT_SIZE];
     let mut viz_out = vec![0.0_f32; FFT_SIZE];
     let mut in_fifo = VecDeque::<f32>::with_capacity(4096);
-    let mut raw_blk = vec![0.0_f32; BLOCK_SIZE];
-    let mut out_blk = vec![0.0_f32; BLOCK_SIZE];
+    let mut in_resampler = StreamResampler::new(SAMPLE_RATE, SAMPLE_RATE);
+    let mut block = suppressor.block_size();
+    let mut raw_blk = vec![0.0_f32; block];
+    let mut out_blk = vec![0.0_f32; block];
     let mut nr_smooth = 0.0_f32;
     let mut cpu_smooth = 0.0_f32;
     let mut viz_counter = 0u32;
@@ -833,18 +849,19 @@ fn dsp_worker_loop(
                 if let Ok(mut st) = engine_status.lock() {
                     *st = status;
                 }
+                block = suppressor.block_size();
+                raw_blk.resize(block, 0.0);
+                out_blk.resize(block, 0.0);
             }
         }
 
-        if sr == SAMPLE_RATE {
-            in_fifo.extend(chunk.iter().copied());
-        } else {
-            let resampled = resample_linear(&chunk, sr, SAMPLE_RATE);
-            in_fifo.extend(resampled.iter().copied());
+        if sr != in_resampler.from_sr() {
+            in_resampler = StreamResampler::new(sr, SAMPLE_RATE);
         }
+        in_resampler.process(&chunk, &mut in_fifo);
 
-        // Process in consistent 10.67 ms (512-sample) blocks — zero per-block heap allocation!
-        while in_fifo.len() >= BLOCK_SIZE {
+        // Process in the engine's own block (10 ms RNNoise, 10.67 ms others) — zero per-block heap allocation!
+        while in_fifo.len() >= block {
             let t0 = Instant::now();
             for v in raw_blk.iter_mut() {
                 *v = in_fifo.pop_front().unwrap_or(0.0);
@@ -869,7 +886,7 @@ fn dsp_worker_loop(
                 for &v in raw_blk.iter() {
                     sq += (v as f64) * (v as f64);
                 }
-                let in_db = lin_to_db((sq / BLOCK_SIZE as f64 + 1e-12).sqrt() as f32);
+                let in_db = lin_to_db((sq / block as f64 + 1e-12).sqrt() as f32);
                 (in_db, -90.0, -90.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
             } else if s.enabled {
                 dsp.process_pre(&mut out_blk, &s);
@@ -896,7 +913,7 @@ fn dsp_worker_loop(
                         pk = v.abs();
                     }
                 }
-                let db = lin_to_db((sq / BLOCK_SIZE as f64 + 1e-12).sqrt() as f32);
+                let db = lin_to_db((sq / block as f64 + 1e-12).sqrt() as f32);
                 (db, db, lin_to_db(pk), 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
             };
 
@@ -908,7 +925,7 @@ fn dsp_worker_loop(
             }
 
             let elapsed_ms = t0.elapsed().as_secs_f32() * 1000.0;
-            let budget_ms = (BLOCK_SIZE as f32 / SAMPLE_RATE as f32) * 1000.0;
+            let budget_ms = (block as f32 / SAMPLE_RATE as f32) * 1000.0;
             let cpu = ((elapsed_ms / budget_ms) * 100.0).min(100.0);
             cpu_smooth = cpu_smooth * 0.85 + cpu * 0.15;
 
@@ -920,13 +937,13 @@ fn dsp_worker_loop(
             nr_smooth = nr_smooth * 0.8 + nr_inst * 0.2;
 
             // Shift visualizer windows
-            let shift = BLOCK_SIZE.min(FFT_SIZE);
+            let shift = block.min(FFT_SIZE);
             viz_raw.copy_within(shift..FFT_SIZE, 0);
-            viz_raw[FFT_SIZE - shift..].copy_from_slice(&raw_blk[BLOCK_SIZE - shift..]);
+            viz_raw[FFT_SIZE - shift..].copy_from_slice(&raw_blk[block - shift..]);
             viz_out.copy_within(shift..FFT_SIZE, 0);
-            viz_out[FFT_SIZE - shift..].copy_from_slice(&out_blk[BLOCK_SIZE - shift..]);
+            viz_out[FFT_SIZE - shift..].copy_from_slice(&out_blk[block - shift..]);
 
-            // Throttle expensive FFT + telemetry snapshots to ~16 Hz (every 6th 10.67 ms block)
+            // Throttle expensive FFT + telemetry snapshots to ~16 Hz (every 6th block)
             viz_counter = viz_counter.wrapping_add(1);
             if viz_counter % 6 == 0 {
                 let ring_ms = primary_ring.lock().map(|r| r.buffered_ms()).unwrap_or(0.0);
@@ -957,5 +974,54 @@ fn dsp_worker_loop(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn output_keeps_its_pitch_on_devices_at_any_rate() {
+        for rate in [48_000_u32, 44_100, 96_000, 16_000] {
+            let mut ring = OutputRing::new();
+            ring.set_rate(rate);
+            let tone = |i: usize| (std::f64::consts::TAU * 1000.0 * i as f64 / 48_000.0).sin() as f32;
+
+            // The engine delivers 10 ms at 48 kHz, the device takes 10 ms at its own rate.
+            ring.push(&(0..480).map(tone).collect::<Vec<_>>());
+            let mut played = Vec::new();
+            for block in 1..=110 {
+                ring.push(&(block * 480..(block + 1) * 480).map(tone).collect::<Vec<_>>());
+                let mut buf = vec![0.0; rate as usize / 100];
+                ring.pop_into(&mut buf, 1, 1.0);
+                played.extend(buf);
+            }
+
+            // One second, after the start-up: a 1 kHz sine and nothing else.
+            let second = &played[rate as usize / 10..rate as usize * 11 / 10];
+            let rising = second.windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count();
+            assert!((999..=1001).contains(&rising), "{rate} Hz device plays {rising} Hz");
+
+            let w = std::f32::consts::TAU * 1000.0 / rate as f32;
+            let bend = second.windows(3).map(|s| (s[2] - 2.0 * s[1] + s[0]).abs()).fold(0.0, f32::max);
+            assert!(bend < w * w * 1.1, "{rate} Hz device: the waveform jumps");
+        }
+    }
+
+    #[test]
+    fn virtual_cable_is_never_preferred_over_a_real_microphone() {
+        let cable = "CABLE Output (VB-Audio Virtual Cable)";
+        let mic = "Microphone (Realtek(R) Audio)";
+        let first = |requested, default| {
+            let mut names = [cable, "Headset (DroidCam Virtual Audio)", mic];
+            names.sort_by_key(|n| input_rank(n, requested, default));
+            names[0]
+        };
+        assert_eq!(first(None, Some(cable)), mic);
+        assert_eq!(first(Some("Unplugged USB mic"), Some(cable)), mic);
+        assert_eq!(first(None, Some(mic)), mic);
+        // Someone who picks the cable on purpose still gets it.
+        assert_eq!(first(Some(cable), Some(mic)), cable);
     }
 }
