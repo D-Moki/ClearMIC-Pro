@@ -480,6 +480,26 @@ fn extract_mono_i16(frame: &[i16], ch_mode: u8) -> f32 {
     }
 }
 
+/// Order in which to try microphones, lowest first.
+fn input_rank(name: &str, requested: Option<&str>, default: Option<&str>) -> u8 {
+    let low = name.to_lowercase();
+    if requested == Some(name) {
+        0
+    } else if is_vb_cable(name) {
+        // "CABLE Output" carries what we send to "CABLE Input". Falling back to it (Windows may
+        // well have made it the default microphone) would feed the app its own output.
+        5
+    } else if default == Some(name) {
+        1
+    } else if low.contains("external microphone") {
+        2
+    } else if low.contains("droidcam") {
+        4
+    } else {
+        3
+    }
+}
+
 fn open_input_device(
     name_opt: Option<&str>,
     audio_tx: Sender<(Vec<f32>, u32)>,
@@ -494,25 +514,7 @@ fn open_input_device(
         .unwrap_or_default();
 
     all_devs.sort_by_key(|d| {
-        let nm = d.name().unwrap_or_default();
-        let low = nm.to_lowercase();
-        if let Some(req) = name_opt {
-            if nm == req {
-                return 0;
-            }
-        }
-        if let Some(ref def) = default_name {
-            if &nm == def {
-                return 1;
-            }
-        }
-        if low.contains("external microphone") {
-            return 2;
-        }
-        if low.contains("droidcam") {
-            return 4;
-        }
-        3
+        input_rank(&d.name().unwrap_or_default(), name_opt, default_name.as_deref())
     });
 
     let mut requested_err = String::new();
@@ -1005,5 +1007,21 @@ mod tests {
             let bend = second.windows(3).map(|s| (s[2] - 2.0 * s[1] + s[0]).abs()).fold(0.0, f32::max);
             assert!(bend < w * w * 1.1, "{rate} Hz device: the waveform jumps");
         }
+    }
+
+    #[test]
+    fn virtual_cable_is_never_preferred_over_a_real_microphone() {
+        let cable = "CABLE Output (VB-Audio Virtual Cable)";
+        let mic = "Microphone (Realtek(R) Audio)";
+        let first = |requested, default| {
+            let mut names = [cable, "Headset (DroidCam Virtual Audio)", mic];
+            names.sort_by_key(|n| input_rank(n, requested, default));
+            names[0]
+        };
+        assert_eq!(first(None, Some(cable)), mic);
+        assert_eq!(first(Some("Unplugged USB mic"), Some(cable)), mic);
+        assert_eq!(first(None, Some(mic)), mic);
+        // Someone who picks the cable on purpose still gets it.
+        assert_eq!(first(Some(cable), Some(mic)), cable);
     }
 }
