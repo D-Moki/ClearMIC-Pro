@@ -1,0 +1,33 @@
+name: Windows build
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: clearmic-tauri/src-tauri
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Run the tests
+        run: cargo test --locked
+
+      - name: Build the app
+        run: |
+          cargo build --release --locked --features tauri/custom-protocol
+          Copy-Item target/release/clearmic-pro.exe ClearMIC_Pro.exe
+
+      # To try a pull request: download this and replace ClearMIC_Pro.exe in the installed app's
+      # folder, which already has the DLLs and the model.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ClearMIC_Pro
+          path: clearmic-tauri/src-tauri/ClearMIC_Pro.exe
